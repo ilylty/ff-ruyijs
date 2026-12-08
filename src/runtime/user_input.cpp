@@ -60,8 +60,8 @@ bool Mouse(JSContext* cx, JS::HandleObject target, const char* type, double x, d
       .Flag("bubbles", bubbles).Flag("cancelable", bubbles).Flag("composed", true);
   return init.Send(target, type, clock, allowed);
 }
-bool Click(JSContext* cx, BrowsingContext& active, JS::HandleObject target, double hold,
-           SchedulingControl& clock) {
+bool Click(JSContext* cx, BrowsingContext& active, JS::HandleObject target, double hold, double offsetX,
+           double offsetY, SchedulingControl& clock) {
   if (!active.environment->InnerScreenOrigin(&gScreen.x, &gScreen.y)) return false;
   BrowsingContext* ownerCtx = ResolveContext(active, target);
   // If the caller already targeted an element inside a child frame, accumulate
@@ -117,15 +117,15 @@ bool Click(JSContext* cx, BrowsingContext& active, JS::HandleObject target, doub
           present = false;
         }
       }
-      x = present ? std::round(rect[0] + rect[2] / 2) : 0;
-      y = present ? std::round(rect[1] + rect[3] / 2) : 0;
+      x = present ? std::round(rect[0] + rect[2] / 2 + offsetX) : 0;
+      y = present ? std::round(rect[1] + rect[3] / 2 + offsetY) : 0;
     } else {
       if (!ownerCtx->geometry->MeasureElement(dispatchTarget, &rect, &present, false)) {
         JS_ClearPendingException(cx);
         present = false;
       }
-      x = present ? std::round(rect[0] + rect[2] / 2) : 0;
-      y = present ? std::round(rect[1] + rect[3] / 2) : 0;
+      x = present ? std::round(rect[0] + rect[2] / 2 + offsetX) : 0;
+      y = present ? std::round(rect[1] + rect[3] / 2 + offsetY) : 0;
       if (present && ownerCtx->frames) {
         JS::RootedObject rootEl(cx);
         if (!ownerCtx->document->DocumentElement(&rootEl)) {
@@ -144,7 +144,9 @@ bool Click(JSContext* cx, BrowsingContext& active, JS::HandleObject target, doub
         // host) whose geometric center hits only the container itself while a live
         // rendered child iframe sits in its composed subtree, hit-test the iframe's
         // center so the click enters the visible iframe instead of empty margin.
-        if (!hitChild && rootEl && targetKey.node) {
+        // A caller-supplied offset names the landing point explicitly, so it must
+        // not be replaced by the iframe's center.
+        if (!hitChild && rootEl && targetKey.node && offsetX == 0 && offsetY == 0) {
           bool isRootOrBody = false;
           if (!ownerCtx->document->IsRootOrBody(targetKey, &isRootOrBody)) {
             JS_ClearPendingException(cx);
@@ -304,18 +306,33 @@ bool Delay(JSContext* cx, JS::HandleObject request, const char* name, double* va
   *value = v.toNumber();
   return true;
 }
+// A click offset is signed: it moves the landing point away from the element's
+// geometric center, so it cannot reuse Delay's non-negative range check.
+bool Offset(JSContext* cx, JS::HandleObject request, const char* name, double* value) {
+  bool present = false;
+  JS::RootedValue v(cx);
+  if (!JS_HasProperty(cx, request, name, &present)) return false;
+  if (!present) return true;
+  if (!JS_GetProperty(cx, request, name, &v) || !v.isNumber() || !std::isfinite(v.toNumber()) ||
+      std::fabs(v.toNumber()) > 100000)
+    return resource_wire::Error(cx, "Click offset must be a finite number within +/-100000 px", true);
+  *value = v.toNumber();
+  return true;
+}
 }  // namespace
 
 bool UserInputRequest(JSContext* cx, TopLevel& top, JS::HandleObject request,
                       SchedulingControl& scheduling, JS::MutableHandleValue result) {
   std::string action, text, key, expression;
-  double hold = 80, interval = 60;
+  double hold = 80, interval = 60, offsetX = 0, offsetY = 0;
   bool hasTarget = false;
-  if (!resource_wire::Fields(cx, request, {"id", "op", "action", "target", "text", "key", "hold_ms", "interval_ms"}) ||
+  if (!resource_wire::Fields(cx, request, {"id", "op", "action", "target", "text", "key", "hold_ms", "interval_ms",
+                                           "offset_x", "offset_y"}) ||
       !resource_wire::Property(cx, request, "action", &action, 16, resource_wire::TextKind::ASCII) ||
       !JS_HasProperty(cx, request, "target", &hasTarget) ||
       (hasTarget && !resource_wire::Property(cx, request, "target", &expression, 65536)) ||
-      !Delay(cx, request, "hold_ms", &hold) || !Delay(cx, request, "interval_ms", &interval)) return false;
+      !Delay(cx, request, "hold_ms", &hold) || !Delay(cx, request, "interval_ms", &interval) ||
+      !Offset(cx, request, "offset_x", &offsetX) || !Offset(cx, request, "offset_y", &offsetY)) return false;
   BrowsingContext& active = top.Active();
   JSAutoRealm realm(cx, active.page);
   JS::RootedObject target(cx);
@@ -332,7 +349,7 @@ bool UserInputRequest(JSContext* cx, TopLevel& top, JS::HandleObject request,
   scheduling.Freeze();
   if (action == "click") {
     if (!target) return resource_wire::Error(cx, "click needs a target");
-    if (!Click(cx, active, target, hold, scheduling)) return false;
+    if (!Click(cx, active, target, hold, offsetX, offsetY, scheduling)) return false;
   } else if (action == "type" || action == "press") {
     if (target && !document_model::FocusElement(cx, target)) return false;
     JS::RootedObject focused(cx);
