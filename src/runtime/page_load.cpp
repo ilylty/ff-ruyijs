@@ -48,8 +48,28 @@ struct DepthGuard {
 bool PageLoad::Request(JS::HandleObject request, JS::MutableHandleValue result) {
   std::string action, url;
   JS::RootedValue html(cx_);
-  if (!resource_wire::Fields(cx_, request, {"id", "op", "action", "url", "html", "replay_async_scripts"}) ||
+  if (!resource_wire::Fields(cx_, request, {"id", "op", "action", "url", "html", "source", "replay_async_scripts"}) ||
       !StringProperty(cx_, request, "action", &action)) return false;
+  if (action == "init-script") {
+    // The source evaluated in every document's realm before its first script,
+    // including every frame. An empty or absent source clears it.
+    std::string source;
+    bool hasSource = false;
+    if (!JS_HasOwnProperty(cx_, request, "source", &hasSource)) return false;
+    if (hasSource) {
+      JS::RootedValue value(cx_);
+      if (!JS_GetProperty(cx_, request, "source", &value)) return false;
+      if (!value.isString()) {
+        JS_ReportErrorASCII(cx_, "Init script source must be a string");
+        return false;
+      }
+      JS::RootedString sourceText(cx_, value.toString());
+      if (!sourceText || !ToUTF8(cx_, sourceText, &source)) return false;
+    }
+    SetInitScript(std::move(source));
+    result.setBoolean(true);
+    return true;
+  }
   if (action == "navigate") {
     bool hasOrder = false;
     if (!JS_HasOwnProperty(cx_, request, "replay_async_scripts", &hasOrder)) return false;
@@ -400,6 +420,27 @@ bool PageLoad::Produce(Owners& owners, JS::HandleString html, JS::MutableHandleV
     JS::RootedObject closeManager(cx);
     if (!owners.events.PrepareCloseWatcherDocument(&closeManager)) return false;
     if (!owners.document.BeginLoad(source)) return false;
+    // The init script runs once the document's globals exist and before the
+    // parser hands the first script to the engine, so a hook it installs sees
+    // everything the document's own scripts do.
+    if (!initScript_.empty()) {
+      JS::CompileOptions options(cx);
+      options.setFileAndLine("ruyijs-init-script", 1);
+      JS::SourceText<mozilla::Utf8Unit> initSource;
+      if (!initSource.init(cx, initScript_.data(), initScript_.size(),
+                           JS::SourceOwnership::Borrowed)) return false;
+      JS::RootedScript initScript(cx, JS::Compile(cx, options, initSource));
+      if (initScript) {
+        JS::RootedValue ignored2(cx);
+        if (!JS_ExecuteScript(cx, initScript, &ignored2)) {
+          // A hook that throws must not break the document's load; the failure
+          // goes to the frame's own error stream and the load continues.
+          CaptureCallbackFailure(cx);
+        }
+      } else {
+        JS_ClearPendingException(cx);
+      }
+    }
     owners.events.CommitCloseWatcherDocument(closeManager);
     owners.environment.ResetActivation();
     // Each parser generation gets its own URL-keyed module map. Retain the

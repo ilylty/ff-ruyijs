@@ -10,6 +10,9 @@
 #include <map>
 #include <memory>
 namespace ruyijs::resource_network { class AsyncHttp; }
+#include "js/SourceText.h"
+#include "js/CompilationAndEvaluation.h"
+#include "js/Exception.h"
 #include "document_model/form_submission.h"
 
 namespace ruyijs::browser_environment { class Environment; }
@@ -51,6 +54,15 @@ class PageLoad final {
       const std::vector<document_model::FormField>&, JS::MutableHandleObject);
   static bool FormNavigatePort(void*, document_model::Realm&, JS::HandleObject,
       JS::HandleObject, const document_model::FormSubmission&);
+  // A source text evaluated in every document's realm after its globals exist
+  // and before its parser runs the first script, the way a browser's
+  // content-script or a DevTools "evaluate on new document" does. It reaches
+  // every frame, including a cross-site one, which a page-level hook cannot:
+  // the frame's own 600 KB inline script has already run by the time a hook
+  // installed from the parent could see it. Set through the host `page` action
+  // "init-script"; an empty string clears it.
+  const std::string& InitScript() const { return initScript_; }
+  void SetInitScript(std::string source) { initScript_ = std::move(source); }
   bool Request(JS::HandleObject request, JS::MutableHandleValue result);
   bool ConfigureCrypto(JS::HandleObject request, bool frozen, JS::MutableHandleValue result) {
     return cryptoReplay_.Configure(cx_, request, frozen, result);
@@ -231,6 +243,8 @@ class PageLoad final {
   // navigate again, so the product bounds that recursion. Frame loads share the
   // same budget: they run re-entrantly from the parent's own parse.
   uint32_t depth_ = 0;
+  // The source evaluated in each new document's realm before its first script.
+  std::string initScript_;
 };
 }
 #endif

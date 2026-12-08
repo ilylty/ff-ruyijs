@@ -456,6 +456,24 @@ class Context(EnvironmentControl, SchedulingControl, RandomControl, ResourceCont
         with self._lock:
             return self._request("page", action="navigate", url=url)
 
+    def init_script(self, source=""):
+        """Evaluate source in every document's realm before its first script.
+
+        This is the only hook that reaches a frame early enough: the frame's own
+        inline script has already run by the time anything installed from the
+        parent could see it. The source runs once per document, after that
+        document's globals exist and before the parser hands its first script to
+        the engine, so a hook it installs sees everything the document does.
+
+        It applies to the next document and every document after it, including a
+        cross-site frame's. An empty source clears it.
+        """
+        if not isinstance(source, str):
+            raise TypeError("source must be a string")
+        self._callbacks.guard()
+        with self._lock:
+            return self._request("page", action="init-script", source=source)
+
     def checkpoint(self):
         """Drain pending engine jobs through the shared runtime coordinator."""
         self._callbacks.guard()
