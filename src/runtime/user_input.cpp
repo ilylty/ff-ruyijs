@@ -42,22 +42,36 @@ BrowsingContext* ResolveContext(BrowsingContext& active, JS::HandleObject target
 // pointer's screenX/Y is its client position plus this origin (Firefox trace
 // 20261021-160155: screenX - clientX = mozInnerScreenX = 30).
 thread_local struct { double x = 0, y = 0; } gScreen;
+// A browser's mouse pointerId is 1, not 0: pointerId 0 is reserved for a device
+// that has no stable identity (Firefox: mouse is 1; Chrome: mouse is 1).
+constexpr double kMousePointerId = 1;
 bool Pointer(JSContext* cx, JS::HandleObject target, const char* type, double x, double y,
              int button, int buttons, bool bubbles, SchedulingControl& clock, bool* allowed = nullptr) {
   Init init(cx);
+  const std::string name(type);
+  const bool isEnter = name == "pointerenter";
+  // pointerenter/pointerleave do not bubble and are not composed, so they stop
+  // at the shadow boundary they are dispatched across.
+  const bool isClick = name == "click";
   init.Number("clientX", x).Number("clientY", y).Number("screenX", x + gScreen.x).Number("screenY", y + gScreen.y)
       .Number("button", button).Number("buttons", buttons).Flag("bubbles", bubbles)
-      .Flag("cancelable", bubbles).Flag("composed", true).Number("pointerId", 0)
-      .Text("pointerType", u"mouse").Flag("isPrimary", true).Number("width", 1).Number("height", 1)
-      .Number("pressure", buttons ? 0.5 : 0).Number("detail", std::string(type) == "click" ? 1 : 0);
+      .Flag("cancelable", bubbles).Flag("composed", !isEnter).Number("pointerId", kMousePointerId)
+      .Text("pointerType", u"mouse").Flag("isPrimary", !isClick).Number("width", 1).Number("height", 1)
+      .Number("pressure", buttons ? 0.5 : 0).Number("detail", isClick ? 1 : 0);
   return init.Send(target, type, clock, allowed);
 }
 bool Mouse(JSContext* cx, JS::HandleObject target, const char* type, double x, double y,
            int buttons, int detail, bool bubbles, SchedulingControl& clock, bool* allowed = nullptr) {
   Init init(cx);
+  const std::string name(type);
+  const bool isEnter = name == "mouseenter";
+  // A free move reports no button (button -1, which 0); a move while a button is
+  // held reports the primary button, as do down, up and click.
+  const bool isButtonAction = name == "mousedown" || name == "mouseup" || name == "click";
+  const int button = (isButtonAction || buttons) ? 0 : -1;
   init.Number("clientX", x).Number("clientY", y).Number("screenX", x + gScreen.x).Number("screenY", y + gScreen.y)
-      .Number("button", 0).Number("buttons", buttons).Number("detail", detail)
-      .Flag("bubbles", bubbles).Flag("cancelable", bubbles).Flag("composed", true);
+      .Number("button", button).Number("buttons", buttons).Number("detail", detail)
+      .Flag("bubbles", bubbles).Flag("cancelable", bubbles).Flag("composed", !isEnter);
   return init.Send(target, type, clock, allowed);
 }
 bool Click(JSContext* cx, BrowsingContext& active, JS::HandleObject target, double hold, double offsetX,
@@ -289,6 +303,13 @@ bool Click(JSContext* cx, BrowsingContext& active, JS::HandleObject target, doub
       if (!document_model::PointerFocus(cx, parentFrameObj)) return false;
     }
     if (isElement && !document_model::PointerFocus(cx, dispatchTarget)) return false;
+  }
+  // A real press does not sit perfectly still: the pointer reports at least one
+  // move while the button is held, with buttons=1 and pressure 0.5. Without it a
+  // listener that watches for movement during the press sees a synthetic click.
+  if (pointerAllowed && mouseAllowed && hold > 0) {
+    if (!Pointer(cx, dispatchTarget, "pointermove", x, y, -1, 1, true, clock) ||
+        !Mouse(cx, dispatchTarget, "mousemove", x, y, 1, 0, true, clock)) return false;
   }
   clock.Pass(hold);
   if (!Pointer(cx, dispatchTarget, "pointerup", x, y, 0, 0, true, clock) ||
