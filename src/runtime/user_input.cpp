@@ -15,14 +15,29 @@
 #include "jsapi.h"
 #include "js/CharacterEncoding.h"
 #include "js/PropertyAndElement.h"
+#include "js/Realm.h"
 #include "js/StableStringChars.h"
+#include "js/Wrapper.h"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <string>
+#include <vector>
 
 namespace ruyijs {
 namespace {
 using user_input::Init;
+bool SameKey(document_model::NodeKey a, document_model::NodeKey b) {
+  return a.document == b.document && a.node == b.node;
+}
+BrowsingContext* ResolveContext(BrowsingContext& active, JS::HandleObject target) {
+  document_model::Realm* doc = active.document->InputDocument(target);
+  if (!doc || doc == active.document.get()) return &active;
+  if (active.frames) {
+    if (BrowsingContext* found = active.frames->FindDocument(*doc)) return found;
+  }
+  return &active;
+}
 // The active window's mozInnerScreenX/Y for the current host action: a real
 // pointer's screenX/Y is its client position plus this origin (Firefox trace
 // 20261021-160155: screenX - clientX = mozInnerScreenX = 30).
@@ -48,36 +63,236 @@ bool Mouse(JSContext* cx, JS::HandleObject target, const char* type, double x, d
 bool Click(JSContext* cx, BrowsingContext& active, JS::HandleObject target, double hold,
            SchedulingControl& clock) {
   if (!active.environment->InnerScreenOrigin(&gScreen.x, &gScreen.y)) return false;
-  std::array<double, 4> rect{};
-  bool present = false;
-  if (!active.geometry->MeasureElement(target, &rect, &present, false)) JS_ClearPendingException(cx);
-  const double x = present ? std::round(rect[0] + rect[2] / 2) : 0;
-  const double y = present ? std::round(rect[1] + rect[3] / 2) : 0;
+  BrowsingContext* ownerCtx = ResolveContext(active, target);
+  // If the caller already targeted an element inside a child frame, accumulate
+  // ancestor iframe content-box offsets into gScreen so screenX/Y stays accurate.
+  for (BrowsingContext* c = ownerCtx; c && c->parent; c = c->parent) {
+    JSAutoRealm parentRealm(cx, c->parent->page);
+    JS::RootedObject frameObj(cx);
+    if (c->parent->document->WrapNode(c->frame_element, &frameObj) && frameObj) {
+      std::array<double, 4> fRect{};
+      bool fPresent = false;
+      if (!c->parent->geometry->MeasureElement(frameObj, &fRect, &fPresent, true))
+        JS_ClearPendingException(cx);
+      if (fPresent) {
+        gScreen.x += fRect[0];
+        gScreen.y += fRect[1];
+      }
+    } else {
+      JS_ClearPendingException(cx);
+    }
+  }
+
+  double x = 0, y = 0;
+  BrowsingContext* hitChild = nullptr;
+  JS::RootedObject dispatchTarget(cx, target);
+  BrowsingContext* dispatchCtx = ownerCtx;
+  JS::RootedObject parentFrameObj(cx);
+  BrowsingContext* parentFrameCtx = nullptr;
+
+  {
+    JSAutoRealm ownerRealm(cx, ownerCtx->page);
+    if (!JS_WrapObject(cx, &dispatchTarget)) return false;
+    document_model::NodeKey targetKey{};
+    {
+      JS::RootedValue tv(cx, JS::ObjectValue(*dispatchTarget));
+      if (!ownerCtx->document->NodeIdentity(tv, &targetKey)) {
+        JS_ClearPendingException(cx);
+        targetKey = {};
+      }
+    }
+    if (targetKey.node && ownerCtx->frames) {
+      hitChild = ownerCtx->frames->FindFrame(*ownerCtx, targetKey);
+    }
+    std::array<double, 4> rect{};
+    bool present = false;
+    if (hitChild) {
+      if (!ownerCtx->geometry->MeasureElement(dispatchTarget, &rect, &present, true)) {
+        JS_ClearPendingException(cx);
+        present = false;
+      }
+      if (!present) {
+        if (!ownerCtx->geometry->MeasureElement(dispatchTarget, &rect, &present, false)) {
+          JS_ClearPendingException(cx);
+          present = false;
+        }
+      }
+      x = present ? std::round(rect[0] + rect[2] / 2) : 0;
+      y = present ? std::round(rect[1] + rect[3] / 2) : 0;
+    } else {
+      if (!ownerCtx->geometry->MeasureElement(dispatchTarget, &rect, &present, false)) {
+        JS_ClearPendingException(cx);
+        present = false;
+      }
+      x = present ? std::round(rect[0] + rect[2] / 2) : 0;
+      y = present ? std::round(rect[1] + rect[3] / 2) : 0;
+      if (present && ownerCtx->frames) {
+        JS::RootedObject rootEl(cx);
+        if (!ownerCtx->document->DocumentElement(&rootEl)) {
+          JS_ClearPendingException(cx);
+          rootEl = nullptr;
+        }
+        std::vector<document_model::NodeKey> hits;
+        if (rootEl && !ownerCtx->geometry->HitTestPoint(rootEl, x, y, false, &hits)) {
+          JS_ClearPendingException(cx);
+          hits.clear();
+        }
+        if (!hits.empty()) {
+          hitChild = ownerCtx->frames->FindFrame(*ownerCtx, hits[0]);
+        }
+        // When clicking a non-root container (e.g., a full-width wrapper or shadow
+        // host) whose geometric center hits only the container itself while a live
+        // rendered child iframe sits in its composed subtree, hit-test the iframe's
+        // center so the click enters the visible iframe instead of empty margin.
+        if (!hitChild && rootEl && targetKey.node) {
+          bool isRootOrBody = false;
+          if (!ownerCtx->document->IsRootOrBody(targetKey, &isRootOrBody)) {
+            JS_ClearPendingException(cx);
+            isRootOrBody = true;
+          }
+          if (!isRootOrBody) {
+            for (BrowsingContext* child : ownerCtx->frames->DirectChildren(*ownerCtx)) {
+              bool inSubtree = false;
+              if (!ownerCtx->document->ComposedAncestorOrSelf(
+                      targetKey, child->frame_element, &inSubtree)) {
+                JS_ClearPendingException(cx);
+                continue;
+              }
+              if (!inSubtree) continue;
+              if (!hits.empty()) {
+                bool hitIsAncestor = false;
+                if (!ownerCtx->document->ComposedAncestorOrSelf(
+                        hits[0], child->frame_element, &hitIsAncestor)) {
+                  JS_ClearPendingException(cx);
+                  continue;
+                }
+                if (!hitIsAncestor) continue;
+              }
+              JS::RootedObject frameObj(cx);
+              if (!ownerCtx->document->WrapNode(child->frame_element, &frameObj) || !frameObj) {
+                JS_ClearPendingException(cx);
+                continue;
+              }
+              std::array<double, 4> fRect{};
+              bool fPresent = false;
+              if (!ownerCtx->geometry->MeasureElement(frameObj, &fRect, &fPresent, true)) {
+                JS_ClearPendingException(cx);
+                continue;
+              }
+              if (!fPresent || fRect[2] <= 0 || fRect[3] <= 0) continue;
+              const double fx = std::round(fRect[0] + fRect[2] / 2);
+              const double fy = std::round(fRect[1] + fRect[3] / 2);
+              std::vector<document_model::NodeKey> fHits;
+              if (!ownerCtx->geometry->HitTestPoint(rootEl, fx, fy, false, &fHits)) {
+                JS_ClearPendingException(cx);
+                continue;
+              }
+              if (!fHits.empty() && SameKey(fHits[0], child->frame_element)) {
+                hitChild = child;
+                x = fx;
+                y = fy;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Descend across child browsing contexts (including nested iframes),
+  // translating pointer coordinates into each child viewport and hit-testing.
+  for (int depth = 0; hitChild && depth < 16; ++depth) {
+    JS::RootedObject frameObj(cx);
+    {
+      JSAutoRealm parentRealm(cx, dispatchCtx->page);
+      if (!dispatchCtx->document->WrapNode(hitChild->frame_element, &frameObj) || !frameObj) {
+        JS_ClearPendingException(cx);
+        break;
+      }
+      std::array<double, 4> contentRect{};
+      bool present = false;
+      if (!dispatchCtx->geometry->MeasureElement(frameObj, &contentRect, &present, true)) {
+        JS_ClearPendingException(cx);
+        present = false;
+      }
+      if (!present || contentRect[2] <= 0 || contentRect[3] <= 0) break;
+      gScreen.x += contentRect[0];
+      gScreen.y += contentRect[1];
+      const double localX = std::round(x - contentRect[0]);
+      const double localY = std::round(y - contentRect[1]);
+      const double maxX = std::max(0.0, std::round(contentRect[2]) - 1.0);
+      const double maxY = std::max(0.0, std::round(contentRect[3]) - 1.0);
+      x = std::clamp(localX, 0.0, maxX);
+      y = std::clamp(localY, 0.0, maxY);
+    }
+    parentFrameCtx = dispatchCtx;
+    parentFrameObj = frameObj;
+    dispatchCtx = hitChild;
+    hitChild = nullptr;
+
+    JSAutoRealm childRealm(cx, dispatchCtx->page);
+    JS::RootedObject childRoot(cx);
+    if (!dispatchCtx->document->DocumentElement(&childRoot)) return false;
+    JS::RootedObject childTarget(cx, childRoot);
+    if (childRoot) {
+      std::vector<document_model::NodeKey> childHits;
+      if (!dispatchCtx->geometry->HitTestPoint(childRoot, x, y, false, &childHits)) {
+        JS_ClearPendingException(cx);
+        childHits.clear();
+      }
+      if (!childHits.empty()) {
+        if (dispatchCtx->frames) {
+          hitChild = dispatchCtx->frames->FindFrame(*dispatchCtx, childHits[0]);
+        }
+        JS::RootedObject hitObj(cx);
+        if (dispatchCtx->document->WrapNode(childHits[0], &hitObj) && hitObj) {
+          childTarget = hitObj;
+        }
+      }
+    }
+    if (!childTarget) childTarget = dispatchCtx->document->document();
+    dispatchTarget = childTarget;
+  }
+
+  JSAutoRealm dispatchRealm(cx, dispatchCtx->page);
+  if (!JS_WrapObject(cx, &dispatchTarget)) return false;
+  bool isElement = false;
+  {
+    JS::RootedValue tv(cx, JS::ObjectValue(*dispatchTarget));
+    if (!dispatchCtx->document->IsElementValue(tv, &isElement)) return false;
+  }
   JS::RootedObjectVector path(cx);
-  if (!document_model::ElementPath(cx, target, &path)) return false;
+  if (isElement && !document_model::ElementPath(cx, dispatchTarget, &path)) return false;
   JS::RootedObject node(cx);
-  if (!Pointer(cx, target, "pointerover", x, y, -1, 0, true, clock)) return false;
+  if (!Pointer(cx, dispatchTarget, "pointerover", x, y, -1, 0, true, clock)) return false;
   for (size_t i = 0; i < path.length(); ++i) {
     node = path[i];
     if (!Pointer(cx, node, "pointerenter", x, y, -1, 0, false, clock)) return false;
   }
-  if (!Mouse(cx, target, "mouseover", x, y, 0, 0, true, clock)) return false;
+  if (!Mouse(cx, dispatchTarget, "mouseover", x, y, 0, 0, true, clock)) return false;
   for (size_t i = 0; i < path.length(); ++i) {
     node = path[i];
     if (!Mouse(cx, node, "mouseenter", x, y, 0, 0, false, clock)) return false;
   }
   bool pointerAllowed = true, mouseAllowed = true, clickAllowed = true;
-  if (!Pointer(cx, target, "pointermove", x, y, -1, 0, true, clock) ||
-      !Mouse(cx, target, "mousemove", x, y, 0, 0, true, clock) ||
-      !Pointer(cx, target, "pointerdown", x, y, 0, 1, true, clock, &pointerAllowed)) return false;
+  if (!Pointer(cx, dispatchTarget, "pointermove", x, y, -1, 0, true, clock) ||
+      !Mouse(cx, dispatchTarget, "mousemove", x, y, 0, 0, true, clock) ||
+      !Pointer(cx, dispatchTarget, "pointerdown", x, y, 0, 1, true, clock, &pointerAllowed)) return false;
   // A cancelled pointerdown suppresses the compatibility mouse events.
-  if (pointerAllowed && !Mouse(cx, target, "mousedown", x, y, 1, 1, true, clock, &mouseAllowed)) return false;
-  if (pointerAllowed && mouseAllowed && !document_model::PointerFocus(cx, target)) return false;
+  if (pointerAllowed && !Mouse(cx, dispatchTarget, "mousedown", x, y, 1, 1, true, clock, &mouseAllowed)) return false;
+  if (pointerAllowed && mouseAllowed) {
+    if (parentFrameCtx && parentFrameObj) {
+      JSAutoRealm parentRealm(cx, parentFrameCtx->page);
+      if (!document_model::PointerFocus(cx, parentFrameObj)) return false;
+    }
+    if (isElement && !document_model::PointerFocus(cx, dispatchTarget)) return false;
+  }
   clock.Pass(hold);
-  if (!Pointer(cx, target, "pointerup", x, y, 0, 0, true, clock) ||
-      (pointerAllowed && !Mouse(cx, target, "mouseup", x, y, 0, 1, true, clock)) ||
-      !Pointer(cx, target, "click", x, y, 0, 0, true, clock, &clickAllowed)) return false;
-  return !clickAllowed || document_model::Activate(cx, target);
+  if (!Pointer(cx, dispatchTarget, "pointerup", x, y, 0, 0, true, clock) ||
+      (pointerAllowed && !Mouse(cx, dispatchTarget, "mouseup", x, y, 0, 1, true, clock)) ||
+      !Pointer(cx, dispatchTarget, "click", x, y, 0, 0, true, clock, &clickAllowed)) return false;
+  return !clickAllowed || !isElement || document_model::Activate(cx, dispatchTarget);
 }
 bool Delay(JSContext* cx, JS::HandleObject request, const char* name, double* value) {
   bool present = false;

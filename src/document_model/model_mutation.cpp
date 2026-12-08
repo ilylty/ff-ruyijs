@@ -75,6 +75,19 @@ Status Model::AncestorOrSelf(NodeKey ancestor, NodeKey node, bool* result) const
       if (current == ancestor.node) { *result = true; return; }
   });
 }
+Status Model::ComposedAncestorOrSelf(NodeKey ancestor, NodeKey node, bool* result) const noexcept {
+  return Protect([&] {
+    *result = false;
+    if (Null(ancestor) || Null(node) || ancestor.document != node.document) return;
+    auto& owner = State().owner(ancestor);
+    State().owner(node);
+    for (domain::NodeId current = node.node; current;) {
+      if (current == ancestor.node) { *result = true; return; }
+      const auto& item = owner.require(current);
+      current = item.parent_id() ? item.parent_id() : item.shadow_host_id();
+    }
+  });
+}
 void Model::Impl::Note(MutationNotice notice) {
   if (!mutationRecording) return;
   if (mutations.size() >= kMutationLogLimit) { mutations.pop_front(); ++mutationDropped; }

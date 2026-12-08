@@ -303,6 +303,9 @@ class Realm final {
   // Rekeyed precedes mutation publication; wrapper GC alone is not Released.
   void SetNodeLifecycleSink(NodeLifecycleSink sink, void* context);
   bool AncestorOrSelf(NodeKey ancestor, NodeKey node, bool* result);
+  bool ComposedAncestorOrSelf(NodeKey ancestor, NodeKey node, bool* result);
+  bool DocumentElement(JS::MutableHandleObject result);
+  bool IsRootOrBody(NodeKey key, bool* result);
   bool WrapNode(NodeKey key, JS::MutableHandleObject result);
   bool NodeListOf(const std::vector<NodeKey>& nodes, JS::MutableHandleObject result,
                   Realm* factory = nullptr);

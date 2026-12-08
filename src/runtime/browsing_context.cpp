@@ -756,6 +756,19 @@ BrowsingContext* Frames::FindDocument(const document_model::Realm& document) con
     if (context->document.get() == &document) return context.get();
   return nullptr;
 }
+BrowsingContext* Frames::FindFrame(const BrowsingContext& parent,
+                                   document_model::NodeKey key) const {
+  for (const auto& context : children_)
+    if (context->parent == &parent && SameNode(context->frame_element, key))
+      return context.get();
+  return nullptr;
+}
+std::vector<BrowsingContext*> Frames::DirectChildren(const BrowsingContext& parent) const {
+  std::vector<BrowsingContext*> out;
+  for (const auto& context : children_)
+    if (context->parent == &parent) out.push_back(context.get());
+  return out;
+}
 bool Frames::DescendsFrom(const BrowsingContext* child, const BrowsingContext* ancestor) {
   for (const BrowsingContext* cursor = child; cursor; cursor = cursor->parent)
     if (cursor == ancestor) return true;

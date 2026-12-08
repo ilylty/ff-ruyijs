@@ -504,6 +504,8 @@ class Model final {
   // one of its ancestors, computed from the unique tree and never a second
   // index. A node of another document has no relationship with it.
   Status AncestorOrSelf(NodeKey ancestor, NodeKey node, bool* result) const noexcept;
+  // Same as AncestorOrSelf, walking across shadow-root boundaries via shadow_host_id().
+  Status ComposedAncestorOrSelf(NodeKey ancestor, NodeKey node, bool* result) const noexcept;
 
   // Reference resolution, cycle/document checks, Text creation and every
   // insert happen here, so an item the owner rejects leaves the published

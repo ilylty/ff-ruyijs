@@ -328,6 +328,31 @@ bool Realm::MutationsSince(uint64_t sequence, std::vector<MutationNotice>* resul
 bool Realm::AncestorOrSelf(NodeKey ancestor, NodeKey node, bool* result) {
   return state_->Check(state_->model.AncestorOrSelf(ancestor, node, result));
 }
+bool Realm::ComposedAncestorOrSelf(NodeKey ancestor, NodeKey node, bool* result) {
+  return state_->Check(state_->model.ComposedAncestorOrSelf(ancestor, node, result));
+}
+bool Realm::DocumentElement(JS::MutableHandleObject result) {
+  State& state = *state_;
+  JSAutoRealm realm(state.cx, state.page);
+  result.set(nullptr);
+  DocumentSnapshot doc;
+  if (!state.Check(state.model.InspectDocument(state.main, &doc))) return false;
+  if (!doc.document_element.node) return true;
+  JS::RootedValue value(state.cx);
+  if (!state.Wrap(doc.document_element, &value)) return false;
+  result.set(value.isObject() ? &value.toObject() : nullptr);
+  return true;
+}
+bool Realm::IsRootOrBody(NodeKey key, bool* result) {
+  *result = false;
+  NodeSnapshot snap;
+  if (!state_->Check(state_->model.Inspect(key, &snap))) return false;
+  if (snap.kind == NodeKind::Element && snap.is_html_element && snap.local_name &&
+      (*snap.local_name == u"html" || *snap.local_name == u"body")) {
+    *result = true;
+  }
+  return true;
+}
 bool Realm::WrapNode(NodeKey key, JS::MutableHandleObject result) {
   State& state = *state_;
   JSAutoRealm realm(state.cx, state.page);

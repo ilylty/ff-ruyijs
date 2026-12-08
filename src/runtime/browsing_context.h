@@ -187,6 +187,8 @@ class Frames final {
   // is itself retired by a navigation.
   void RetireUnder(BrowsingContext& top);
   BrowsingContext* FindDocument(const document_model::Realm& document) const;
+  BrowsingContext* FindFrame(const BrowsingContext& parent, document_model::NodeKey key) const;
+  std::vector<BrowsingContext*> DirectChildren(const BrowsingContext& parent) const;
   // True while `context` is the live context of its frame element: not yet
   // retired by the element leaving the tree.
   bool Live(const BrowsingContext& context) const;
