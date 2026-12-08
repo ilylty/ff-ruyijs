@@ -68,10 +68,12 @@ bool RunWorker(JSContext* cx, js::cli::OptionParser* options, Checkpoint checkpo
 JSObject* CreatePage(JSContext* cx, JS::HandleObject sameOrigin = nullptr,
                      bool withWindowProxy = true);
 // `host` marks code the embedder supplied (RPC eval, CLI); page scripts pass false.
+// `frame` marks a child browsing context's document: its uncaught script error
+// is reported to that frame's error stream instead of failing the host request.
 bool Evaluate(JSContext* cx, JS::HandleObject page, JS::HandleString code,
               const char* filename, Checkpoint checkpoint,
               JS::MutableHandleValue value, bool* success, const EvalOptions& options = {},
-              const char* introduction = nullptr, bool host = false);
+              const char* introduction = nullptr, bool host = false, bool frame = false);
 // Compiles and runs a host target expression in the current realm, marked as host code.
 bool EvaluateHostExpression(JSContext* cx, const char* filename, const char16_t* chars, size_t length,
                             JS::MutableHandleValue value);

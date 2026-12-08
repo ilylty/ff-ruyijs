@@ -213,7 +213,7 @@ bool PageLoad::InlinePosition(Owners& owners, JS::HandleObject script, EvalOptio
 }
 bool PageLoad::Execute(Owners& owners, JS::HandleObject script, JS::HandleString code,
                        const std::string& filename, uint32_t* executed, int phase,
-                       const EvalOptions& position, const char* introduction) {
+                       const EvalOptions& position, const char* introduction, bool frame) {
   // Parser scripts checkpoint before evaluation (donor ScriptLoader), while
   // currentScript still names their caller. Dynamic inline execution remains
   // inside its caller's JS stack; it must not add this parser boundary.
@@ -221,24 +221,45 @@ bool PageLoad::Execute(Owners& owners, JS::HandleObject script, JS::HandleString
   JS::RootedValue value(cx);
   JS::RootedObject previous(cx);
   bool ok = true;
+  // A frame document's script error belongs to that frame's error stream. A
+  // browser reports it and keeps the parent's parse alive; turning it into a
+  // request-level failure would make the host see the child's exception as its
+  // own, which is what made a throwing child frame abort the whole load.
+  const auto reportScriptFailure = [&](JSContext* cx) {
+    if (!JS_IsExceptionPending(cx)) return;
+    if (frame) {
+      CaptureCallbackFailure(cx);
+    } else {
+      CaptureOperationFailure(cx);
+    }
+  };
   const uint64_t generation = owners.document.ScriptGeneration();
   if (phase == 0) {
     const uint64_t ticket = ticket_;
     checkpoint_(cx);
-    if (JS_IsExceptionPending(cx)) CaptureOperationFailure(cx);
+    if (JS_IsExceptionPending(cx)) reportScriptFailure(cx);
     if (owners.document.ScriptGeneration() != generation || Started(ticket) ||
         scheduling_.Retired(owners.page)) return true;
   }
   if (!owners.document.CurrentScript(&previous) || !owners.document.SetCurrentScript(script) ||
       !Evaluate(cx, owners.page, code, filename.c_str(), NoCheckpoint, &value, &ok, position,
-                introduction))
+                introduction, /*host=*/false, frame)) {
+    // A frame's uncaught error is reported, not propagated: Evaluate returns
+    // false with the exception pending, and the parent must keep parsing.
+    if (frame && JS_IsExceptionPending(cx)) {
+      reportScriptFailure(cx);
+      if (!owners.document.SetCurrentScript(previous)) return false;
+      ++*executed;
+      return true;
+    }
     return false;
+  }
   if(phase==2)checkpoint_(cx);
-  if(JS_IsExceptionPending(cx))CaptureOperationFailure(cx);
+  if(JS_IsExceptionPending(cx))reportScriptFailure(cx);
   if(owners.document.ScriptGeneration()==generation && !owners.document.SetCurrentScript(previous))return false;
   ++*executed;
   if(phase==0)checkpoint_(cx);
-  if (JS_IsExceptionPending(cx)) CaptureOperationFailure(cx);
+  if (JS_IsExceptionPending(cx)) reportScriptFailure(cx);
   return true;
 }
 }

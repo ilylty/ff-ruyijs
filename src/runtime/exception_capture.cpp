@@ -44,6 +44,13 @@ void ExceptionCapture::Record(JS::HandleValue value, JS::HandleObject stack, boo
   }
 }
 
+void ExceptionCapture::ReportUncaught(JS::HandleValue value, JS::HandleObject stack) {
+  // Same record the sink builds for an uncaught error, but it must not touch
+  // failed_/report_: those belong to the host request, and a child frame's
+  // throw is not the host's failure.
+  if (sink_) sink_(sinkContext_, cx_, value, stack);
+}
+
 void ExceptionCapture::CapturePending() {
   if (!JS_IsExceptionPending(cx_)) {
     if (!failed_) {
@@ -113,6 +120,16 @@ bool CaptureCallbackFailure(JSContext* cx) {
   // the host's task-drain request into a failed operation. Clear the pending
   // exception without touching the request-level failure state.
   if (!JS_IsExceptionPending(cx)) return false;
+  // Report before clearing: a browser shows this in the console as an uncaught
+  // error with its stack, and losing it is what made a silent child-frame
+  // failure undiagnosable.
+  if (activeCapture && activeCapture->context() == cx) {
+    JS::ExceptionStack exception(cx);
+    if (JS::StealPendingExceptionStack(cx, &exception)) {
+      activeCapture->ReportUncaught(exception.exception(), exception.stack());
+      return true;
+    }
+  }
   JS_ClearPendingException(cx);
   return true;
 }

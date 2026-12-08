@@ -373,7 +373,7 @@ bool PageLoad::FireFrameElementLoad(BrowsingContext& target) {
   return !element || parent->interaction->Fire(element, "load", false, false);
 }
 bool PageLoad::Produce(Owners& owners, JS::HandleString html, JS::MutableHandleValue result,
-                       uint32_t* executed, bool frame, JS::MutableHandleObject completion,
+                       uint32_t* executed, bool isFrame, JS::MutableHandleObject completion,
                        const ReplayScriptOrder* order) {
   completion.set(nullptr);
   JSContext* cx = owners.cx;
@@ -391,10 +391,12 @@ bool PageLoad::Produce(Owners& owners, JS::HandleString html, JS::MutableHandleV
     if (!cryptoReplay_.Bind(cx, owners.page, base)) return false;
     JS::RootedString source(cx, markup.toString());
     owners.platform.ClearDocumentUrls();
-    resource_network::Realm* frame = nullptr;
+    // Distinct from isFrame: this is the child resource realm used for
+    // preloads, not the "this document is a frame" flag.
+    resource_network::Realm* frameRealm = nullptr;
     if (context && context->resources && &context->resources->Resources() != &resources_)
-      frame = context->resources.get();
-    StartPreloads(source, base, frame);
+      frameRealm = context->resources.get();
+    StartPreloads(source, base, frameRealm);
     JS::RootedObject closeManager(cx);
     if (!owners.events.PrepareCloseWatcherDocument(&closeManager)) return false;
     if (!owners.document.BeginLoad(source)) return false;
@@ -469,7 +471,7 @@ bool PageLoad::Produce(Owners& owners, JS::HandleString html, JS::MutableHandleV
         if (!owners.document.ScriptAttribute(script, u"src", &src) ||
             (src.isNull() && !InlinePosition(owners, script, &position)) ||
             !WaitForStyleSheets(context) ||
-            !Execute(owners, script, code, filename, executed, 0, position)) return false;
+            !Execute(owners, script, code, filename, executed, 0, position, nullptr, isFrame)) return false;
         continue;
       }
       if (!deferred.append(script) || !sources.append(code)) {
@@ -501,7 +503,7 @@ bool PageLoad::Produce(Owners& owners, JS::HandleString html, JS::MutableHandleV
           return false;
         }
         script = replayScripts[index]; code = replaySources[index];
-        if (!WaitForStyleSheets(context) || !Execute(owners, script, code, name, executed)) return false;
+        if (!WaitForStyleSheets(context) || !Execute(owners, script, code, name, executed, 0, {}, nullptr, isFrame)) return false;
         if (scheduling_.Drain(10000).exhausted) {
           JS_ReportErrorASCII(cx, "recorded script boundary exceeded the task budget");
           return false;
@@ -517,7 +519,7 @@ bool PageLoad::Produce(Owners& owners, JS::HandleString html, JS::MutableHandleV
       script = deferred[index];
       code = sources[index];
       if (!modules[index]) {
-        if (!WaitForStyleSheets(context) || !Execute(owners, script, code, names[index], executed)) return false;
+        if (!WaitForStyleSheets(context) || !Execute(owners, script, code, names[index], executed, 0, {}, nullptr, isFrame)) return false;
         continue;
       }
       // Module scripts never expose a currentScript element.
@@ -587,9 +589,9 @@ bool PageLoad::Produce(Owners& owners, JS::HandleString html, JS::MutableHandleV
     if (owners.document.ScriptGeneration() != generation) goto finished;
     // A top-level document focuses its first `autofocus` candidate (Firefox
     // flushes autofocus candidates after parsing; ARCHITECTURE.md, host input).
-    if (!frame && !owners.document.RunAutofocus()) return false;
+    if (!isFrame && !owners.document.RunAutofocus()) return false;
     if (owners.document.ScriptGeneration() != generation) goto finished;
-    if (!QueueCompletion(owners, frame, completion)) return false;
+    if (!QueueCompletion(owners, isFrame, completion)) return false;
   }
 finished:
   // An abandoned parse still delivers what it reported (EndParse is idempotent).

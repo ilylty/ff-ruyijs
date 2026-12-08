@@ -262,6 +262,28 @@ bool RunSession(JSContext* cx, const SessionOptions& session, js::cli::OptionPar
   main->console->SetClockPort([](void* context) {
     return static_cast<execution_scheduling::Realm*>(context)->ClockSeconds();
   }, scheduling.get());
+  // A child frame's uncaught script error is reported to the console as an
+  // `uncaught` record, the way a browser does, instead of failing the host
+  // request. The sink is the only path CaptureCallbackFailure uses, so this is
+  // also what keeps such an error out of the request-level failure state.
+  struct ExceptionConsoleSink {
+    ExceptionCapture& errors;
+    web_console::Log& log;
+    ~ExceptionConsoleSink() { errors.SetSink(nullptr, nullptr); }
+  } exceptionConsoleSink{errors, main->console->log()};
+  errors.SetSink([](void* context, JSContext* cx, JS::HandleValue value,
+                    JS::HandleObject stack) {
+    auto* log = static_cast<web_console::Log*>(context);
+    ExceptionReport report = DescribeException(cx, value, stack);
+    web_console::Record record;
+    record.realm = 0;
+    record.method = "uncaught";
+    record.level = "error";
+    record.text = "Uncaught " + report.name + ": " + report.message;
+    if (!report.stack.empty()) record.stack.push_back(report.stack);
+    log->Append(std::move(record));
+    return true;
+  }, &main->console->log());
   // The Observer owner delivers its observer callbacks on this Context's one
   // microtask queue and stamps IntersectionObserver entries from this Context's
   // one clock. The guard is declared after both owners, so its destructor

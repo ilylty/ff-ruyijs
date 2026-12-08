@@ -158,7 +158,7 @@ class PageLoad final {
   // Parsing ends at DCL; completion is posted to this document's task queue.
   // The host load entry may receive the task to wait for its completion.
   bool Produce(Owners& owners, JS::HandleString html, JS::MutableHandleValue result,
-               uint32_t* executed, bool frame, JS::MutableHandleObject completion,
+               uint32_t* executed, bool isFrame, JS::MutableHandleObject completion,
                const ReplayScriptOrder* order = nullptr);
   bool QueueCompletion(Owners&, bool frame, JS::MutableHandleObject);
   bool Complete(JS::HandleObject task);
@@ -206,7 +206,8 @@ class PageLoad final {
   // |position| places an inline parser script at its document line/column.
   bool Execute(Owners& owners, JS::HandleObject script, JS::HandleString code,
                const std::string& filename, uint32_t* executed, int phase = 0,
-               const EvalOptions& position = {}, const char* introduction = nullptr);
+               const EvalOptions& position = {}, const char* introduction = nullptr,
+               bool frame = false);
   bool InlinePosition(Owners& owners, JS::HandleObject script, EvalOptions* position);
   bool Dynamic(Owners&, JS::HandleObject script, bool external);
   static bool DeliverDynamic(JSContext*, unsigned, JS::Value*);

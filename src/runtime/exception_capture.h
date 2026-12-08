@@ -43,6 +43,9 @@ class ExceptionCapture {
   void SetNativeExceptionReader(NativeExceptionReader reader) { nativeReader_ = reader; }
   NativeExceptionReader nativeReader() const { return nativeReader_; }
   void SetSink(ExceptionSink sink, void* context) { sink_ = sink; sinkContext_ = context; }
+  // Reports an uncaught error to the console sink without marking the request
+  // failed. Used for errors that belong to a child browsing context.
+  void ReportUncaught(JS::HandleValue value, JS::HandleObject stack);
 
  private:
   static constexpr size_t kLimit = 64;

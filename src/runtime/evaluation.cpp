@@ -191,7 +191,7 @@ bool ToUTF8(JSContext* cx, JS::HandleString input, std::string* output) {
 bool Evaluate(JSContext* cx, JS::HandleObject page, JS::HandleString code,
               const char* filename, Checkpoint checkpoint,
               JS::MutableHandleValue value, bool* success, const EvalOptions& evalOptions,
-              const char* introduction, bool host) {
+              const char* introduction, bool host, bool frame) {
   execution_scheduling::BeginPageOperation(cx, page);
   JS::AutoStableStringChars characters(cx);
   if (!characters.initTwoByte(cx, code)) return false;
@@ -217,13 +217,24 @@ bool Evaluate(JSContext* cx, JS::HandleObject page, JS::HandleString code,
     if (script && host) browser_environment::MarkHostScript(script);
     *success = script && JS_ExecuteScript(cx, script, value);
     if (!*success) {
-      CaptureOperationFailure(cx);
+      // A frame document's uncaught error belongs to that frame's error stream:
+      // record and clear it, so the parent's parse is unaffected and the host
+      // never sees the child's exception as its own request failure.
+      if (frame) {
+        CaptureCallbackFailure(cx);
+      } else {
+        CaptureOperationFailure(cx);
+      }
       value.setUndefined();
     }
     checkpoint(cx);
     if (JS_IsExceptionPending(cx)) {
       *success = false;
-      CaptureOperationFailure(cx);
+      if (frame) {
+        CaptureCallbackFailure(cx);
+      } else {
+        CaptureOperationFailure(cx);
+      }
     }
   }
   return JS_WrapValue(cx, value);
