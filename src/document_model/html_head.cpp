@@ -2,6 +2,7 @@
 #include "js/Conversions.h"
 #include "js/PropertyAndElement.h"
 #include "js/Realm.h"
+#include <cstring>
 
 namespace ruyijs::document_model {
 namespace {
@@ -84,11 +85,27 @@ bool Write(JSContext* cx, unsigned argc, JS::Value* vp) {
   const auto& m = kMembers[FunctionSlot(args)];
   auto* entry = ControlReceiver(cx, args.thisv(), m.iface);
   if (!entry) return false;
+  auto& state = *entry->owner;
   DomString text; bool present = true;
   if (m.kind == Boolean) present = JS::ToBoolean(args.get(0));
-  else if (m.kind == BaseString) { if (!String(cx, args.get(0), &text)) return false; }
+  else if (m.kind == ScriptText) {
+    const bool isTextContent = std::strcmp(m.name, "textContent") == 0;
+    const char* sink = isTextContent ? "HTMLScriptElement textContent" : "HTMLScriptElement text";
+    if (!web_trusted_types::RequiresTrustedTypes(cx, state.page)) {
+      if (!ControlString(cx, args.get(0), &text)) return false;
+    } else if (!TrustedString(cx, state, args.get(0), web_trusted_types::ValueKind::Script,
+                              sink, &text, isTextContent)) {
+      return false;
+    }
+  } else if (m.kind == Url && std::strcmp(m.iface, "HTMLScriptElement") == 0) {
+    if (!web_trusted_types::RequiresTrustedTypes(cx, state.page)) {
+      if (!ControlString(cx, args.get(0), &text)) return false;
+    } else if (!TrustedString(cx, state, args.get(0), web_trusted_types::ValueKind::ScriptURL,
+                              "HTMLScriptElement src", &text, false)) {
+      return false;
+    }
+  } else if (m.kind == BaseString) { if (!String(cx, args.get(0), &text)) return false; }
   else if (!(m.kind == LinkCors && args.get(0).isNull()) && !ControlString(cx, args.get(0), &text)) return false;
-  auto& state = *entry->owner;
   auto __p0trace_1 = state.ObserveScoped(cx, args, m.iface, m.name, int(ApiAccess::Write));
   {
     JSAutoRealm realm(cx, state.page);

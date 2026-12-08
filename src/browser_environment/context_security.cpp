@@ -13,14 +13,21 @@ State* Parent(State& state) {
   return WindowGlobalOwner(state.cx, parent, &prototype);
 }
 bool InheritsOrigin(const State& state) {
-  return state.shared && (state.frameUrl.empty() || state.frameUrl == "about:blank" ||
-                          state.frameUrl == "about:srcdoc");
+  if (state.sandboxedOrigin || !state.shared) return false;
+  return state.frameUrl.empty() || state.frameUrl == "about:blank" ||
+         state.frameUrl.rfind("about:blank?", 0) == 0 ||
+         state.frameUrl.rfind("about:blank#", 0) == 0 ||
+         state.frameUrl == "about:srcdoc";
 }
 }
 bool State::ReadOriginValue(OriginValue* result) {
   if (worker) {
     if (Model::CopyOriginValue(workerContext.origin, result)) return true;
     JS_ReportOutOfMemory(cx); return false;
+  }
+  if (sandboxedOrigin) {
+    *result = OriginValue{};
+    return true;
   }
   if (InheritsOrigin(*this)) {
     State* parent = Parent(*this);

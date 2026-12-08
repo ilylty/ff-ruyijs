@@ -191,7 +191,7 @@ inline bool UrlValue::NormalizeHost(const std::string& input, std::string* host)
     std::string ascii;
     if (!url_idna::ToAscii(input, &ascii) || ascii.empty()) return false;
     std::string lowered = Lower(ascii);
-    if (lowered.front() == '.' || lowered.back() == '.') return false;
+    if (lowered.front() == '.') return false;
     for (unsigned char unit : lowered) {
         bool allowed = (unit >= 'a' && unit <= 'z') || (unit >= '0' && unit <= '9') ||
                        unit == '.' || unit == '-' || unit == '_' || unit == '%' ||

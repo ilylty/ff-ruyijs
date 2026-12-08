@@ -82,6 +82,7 @@ bool PageLoad::Source(Owners& owners, JS::HandleObject script, const std::string
   if (module) *module = false;
   if (inline_module) *inline_module = false;
   if(load_error)*load_error=false;
+  if (owners.environment.ScriptsBlocked()) return true;
   bool is_module = false;
   auto failed=[&]{
     if(load_error){*load_error=true;return true;}

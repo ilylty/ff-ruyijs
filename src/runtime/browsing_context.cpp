@@ -77,6 +77,33 @@ bool FrameSrcdoc(BrowsingContext& parent, JS::HandleObject element, std::string*
   JS::RootedString text(parent.cx, source.toString());
   return ToUTF8(parent.cx, text, html);
 }
+bool FrameSandbox(BrowsingContext& parent, JS::HandleObject element,
+                  bool* opaqueOrigin, bool* blockScripts) {
+  *opaqueOrigin = false;
+  *blockScripts = false;
+  JS::RootedValue attr(parent.cx);
+  if (!parent.document->Attribute(element, u"sandbox", &attr)) return false;
+  if (!attr.isString()) return true;
+  std::string raw;
+  JS::RootedString text(parent.cx, attr.toString());
+  if (!ToUTF8(parent.cx, text, &raw)) return false;
+  bool allowSameOrigin = false, allowScripts = false;
+  size_t i = 0;
+  while (i < raw.size()) {
+    while (i < raw.size() && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\n' || raw[i] == '\r' || raw[i] == '\f')) ++i;
+    size_t start = i;
+    while (i < raw.size() && raw[i] != ' ' && raw[i] != '\t' && raw[i] != '\n' && raw[i] != '\r' && raw[i] != '\f') ++i;
+    if (i > start) {
+      std::string tok = raw.substr(start, i - start);
+      for (char& c : tok) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+      if (tok == "allow-same-origin") allowSameOrigin = true;
+      else if (tok == "allow-scripts") allowScripts = true;
+    }
+  }
+  *opaqueOrigin = !allowSameOrigin;
+  *blockScripts = !allowScripts;
+  return true;
+}
 }
 BrowsingContext::~BrowsingContext() {
   if (security) security->Unbind();
@@ -666,7 +693,10 @@ bool Frames::LoadChild(BrowsingContext& parent, BrowsingContext& child,
   std::string base, url;
   if (!ToUTF8(cx_, text, &base) || !resource_network::ResolveURL(base, reference, &url))
     return true;
-  if (url.rfind("http://", 0) != 0 && url.rfind("https://", 0) != 0) return true;
+  const bool allowedScheme =
+      url.rfind("http://", 0) == 0 || url.rfind("https://", 0) == 0 ||
+      url.rfind("blob:", 0) == 0 || url.rfind("data:", 0) == 0;
+  if (!allowedScheme) return true;
   *loaded = true;
   if (!load_(loadContext_, child, url)) {
     // A child document that cannot load does not break the document that
@@ -749,7 +779,7 @@ bool Frames::Create(void* context, JS::HandleObject element, document_model::Nod
     document.set(existing->document->document());
     return !!document.get();
   }
-  if (self.children_.size() + self.retired_.size() >= kLimit) {
+  if (self.children_.size() >= kLimit) {
     JS_ReportErrorASCII(cx, "iframe browsing context limit exceeded");
     return false;
   }
@@ -759,6 +789,11 @@ bool Frames::Create(void* context, JS::HandleObject element, document_model::Nod
   child->parent = &parent;
   child->frame_element = key;
   if (!child->Begin(&parent, element) || !child->Finish(self)) return false;
+  {
+    bool opaqueOrigin = false, blockScripts = false;
+    if (!FrameSandbox(parent, element, &opaqueOrigin, &blockScripts)) return false;
+    child->environment->SetSandbox(opaqueOrigin, blockScripts);
+  }
   child->observers->CopyPortsFrom(*parent.observers);
   // The child realm runs its own timers/rAF/microtasks on this Context's one
   // clock and queues, and its own fetch/XHR/Headers/Storage over this Context's
@@ -803,6 +838,11 @@ bool Frames::Navigate(void* context, JS::HandleObject element, document_model::N
     if (child->parent != &parent || !SameNode(child->frame_element, key)) continue;
     // Each branch returns before a load can grow children_.
     BrowsingContext& target = *child;
+    {
+      bool opaqueOrigin = false, blockScripts = false;
+      if (!FrameSandbox(parent, element, &opaqueOrigin, &blockScripts)) return false;
+      target.environment->SetSandbox(opaqueOrigin, blockScripts);
+    }
     std::string srcdoc;
     bool inline_document = false;
     if (!FrameSrcdoc(parent, element, &srcdoc, &inline_document)) return false;

@@ -5,6 +5,7 @@
 #include "runtime/page_helpers.h"
 #include "runtime/worker_owners.h"
 #include "runtime/binding_order.h"
+#include "runtime/message_trace.h"
 #include "interaction/realm.h"
 #include "document_model/exception.h"
 #include "resource_network/realm.h"
@@ -156,6 +157,7 @@ bool RunWorker(JSContext* cx, js::cli::OptionParser* options, Checkpoint checkpo
       return static_cast<web_messaging::Realm*>(context)->NewRemotePort(id);
     }, &messaging);
     child.SetMessagePortDeliver([](void* context, uint32_t id, JS::HandleValue value) {
+      ruyijs::message_trace::Trace(nullptr, "worker-remote", id, value);
       return static_cast<web_messaging::Realm*>(context)->DeliverRemote(id, value);
     }, &messaging);
     child.SetMessagePortClose([](void* context, uint32_t id) {

@@ -109,8 +109,15 @@ class Donor:
     def include(self, vs_root=None):
         if not self.windows:
             return ""
-        return ";".join(self.remap_vs(path, vs_root)
-                        for path in self.substs["INCLUDE"].split(";"))
+        paths = []
+        for path in self.substs["INCLUDE"].split(";"):
+            mapped = self.remap_vs(path, vs_root)
+            if ".partial" in mapped:
+                complete = mapped.replace(".partial", "")
+                if Path(complete).is_dir():
+                    mapped = complete
+            paths.append(mapped)
+        return ";".join(paths)
 
     @staticmethod
     def remap_vs(path, vs_root):

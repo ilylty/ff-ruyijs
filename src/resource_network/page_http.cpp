@@ -73,9 +73,10 @@ bool HttpExchange::Prepare(HttpResult* local) {
   const auto limit = ChainLimitMs();
   if (elapsed >= limit) { Fail("HTTP redirect chain timed out"); return false; }
   remaining_ = uint32_t(limit - elapsed);
-  crossOriginTainted_ = crossOriginTainted_ || source_.origin() != address_.origin();
   const bool network = address_.protocol() == "http:" || address_.protocol() == "https:";
-  const bool crossOrigin = source_.origin() != address_.origin();
+  const bool dataScheme = address_.protocol() == "data:";
+  const bool crossOrigin = !dataScheme && source_.origin() != address_.origin();
+  crossOriginTainted_ = crossOriginTainted_ || crossOrigin;
   if (options_.mode == "same-origin" && crossOrigin && network) {
     Fail("Cross-origin request rejected by same-origin mode"); return false;
   }

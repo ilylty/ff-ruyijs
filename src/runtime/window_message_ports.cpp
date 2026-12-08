@@ -1,5 +1,6 @@
 #include "runtime/window_message_ports.h"
 #include "runtime/browsing_context.h"
+#include "runtime/message_trace.h"
 #include "execution_scheduling/realm.h"
 
 namespace ruyijs {
@@ -24,6 +25,7 @@ void BindWindowMessages(BrowsingContext& target, execution_scheduling::Realm& sc
   }, &target);
   target.environment->SetMessagePort([](void* context, JS::HandleObject window,
       JS::HandleValue data, const char* origin, JS::HandleObject source, JS::HandleObject ports) {
+    ruyijs::message_trace::Trace(nullptr, "window-message", 0, data);
     return static_cast<interaction::Realm*>(context)->FireMessage(window, data, origin, source, ports);
   }, target.interaction.get());
   if (target.messaging) target.messaging->SetTaskPort([](void* context, JS::HandleObject task) {

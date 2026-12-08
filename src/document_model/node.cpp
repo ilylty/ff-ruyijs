@@ -82,7 +82,23 @@ static bool Set(JSContext* cx, unsigned argc, JS::Value* vp) {
   if (!entry) return false;
   State& state = *entry->owner;
   DomString value;
-  if (!entry || !String(cx, args.get(0), &value, true)) return false;
+  const bool isContent = FunctionSlot(args) == Content;
+  bool isHtmlScript = false;
+  if (isContent && web_trusted_types::RequiresTrustedTypes(cx, state.page)) {
+    NodeSnapshot snap;
+    if (state.model.Inspect(entry->key, &snap).code == ErrorCode::None &&
+        snap.kind == NodeKind::Element && snap.local_name && *snap.local_name == u"script" &&
+        (!snap.namespace_uri || *snap.namespace_uri == u"http://www.w3.org/1999/xhtml")) {
+      isHtmlScript = true;
+    }
+  }
+  if (isHtmlScript) {
+    if (!TrustedString(cx, state, args.get(0), web_trusted_types::ValueKind::Script,
+                       "HTMLScriptElement textContent", &value, true))
+      return false;
+  } else if (!String(cx, args.get(0), &value, true)) {
+    return false;
+  }
   Status status = FunctionSlot(args) == NodeValue ? state.model.SetNodeValue(entry->key, value) :
                                                    state.model.SetTextContent(entry->key, value);
   if (!state.Check(status)) return false;

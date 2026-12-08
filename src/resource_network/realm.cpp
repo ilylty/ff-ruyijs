@@ -14,6 +14,7 @@
 #include <new>
 #include "js/Object.h"
 #include "js/Realm.h"
+#include "js/Wrapper.h"
 
 namespace ruyijs::resource_network {
 CallbackResult CheckCallbackEntry(State& state,JS::HandleValue callback,CallbackContext context) {
@@ -173,8 +174,9 @@ void Realm::SetApiMonitor(ApiMonitorPort port, void* context) {
   state_->apiMonitorContext = context;
 }
 HeaderRecord* Receiver(JSContext* cx, const JS::CallArgs& args) {
-  if (args.thisv().isObject() && JS::GetClass(&args.thisv().toObject()) == &kHeadersClass) {
-    auto slot = JS::GetReservedSlot(&args.thisv().toObject(), 0);
+  JSObject* object = args.thisv().isObject() ? js::CheckedUnwrapStatic(&args.thisv().toObject()) : nullptr;
+  if (object && JS::GetClass(object) == &kHeadersClass) {
+    auto slot = JS::GetReservedSlot(object, 0);
     if (!slot.isUndefined()) return static_cast<HeaderRecord*>(slot.toPrivate());
   }
   Error(cx, "Headers member called on incompatible receiver");

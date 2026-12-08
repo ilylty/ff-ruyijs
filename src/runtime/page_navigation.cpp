@@ -281,6 +281,16 @@ bool PageLoad::Commit(uint64_t ticket) {
     timing.content_type = field.second.substr(0, field.second.find(';'));
     while (!timing.content_type.empty() && timing.content_type.back() == ' ') timing.content_type.pop_back();
   }
+  if (next->security) {
+    next->security->Reset();
+    for (const auto& field : http.headers) {
+      std::string key = field.first;
+      for (auto& c : key) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+      if (key == "content-security-policy") next->security->AddPolicy(field.second, false);
+      else if (key == "content-security-policy-report-only") next->security->AddPolicy(field.second, true);
+    }
+  }
+  if (next->trusted) next->trusted->ResetCreatedNames();
   if (!scheduling_.RecordNavigation(after, timing)) return false;
   owners.document.SetDocumentReferrer(http.referrer);
   // The secure-context surface follows the committed document URL.

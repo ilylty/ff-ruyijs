@@ -23,7 +23,6 @@
 #include "js/Proxy.h"
 #include "js/Wrapper.h"
 #include "js/friend/WindowProxy.h"
-#include "vm/RuyijsWindowProxy.h"
 
 namespace ruyijs {
 namespace {
@@ -104,8 +103,8 @@ static const PageWindowProxyHandler kPageWindowProxyHandler;
 static JSObject* NewPageWindowProxy(JSContext* cx, JS::HandleObject global) {
   JSAutoRealm realm(cx, global);
   js::WrapperOptions options;
-  if (const JSClass* clasp = js::ruyijs_window_proxy::WindowProxyClass(cx))
-    options.setClass(clasp);
+  // no-trace build: vm/RuyijsWindowProxy.h is not compiled, so the page window
+  // keeps the stock Wrapper class instead of the instrumented subclass.
   JSObject* proxy = js::Wrapper::New(cx, global, &js::Wrapper::singleton, options);
   return proxy;
 }
@@ -141,88 +140,6 @@ bool WritePageReference(JS::HandleObject page, PageReference slot, JS::HandleVal
   return true;
 }
 
-// The challenge calls indirect eval with a 156-byte global function
-// declaration for its XOR decoder factory. The reference engine installs the
-// declaration on the page global; the standalone donor evaluates it without
-// creating the global binding. Preserve native eval and mirror just that
-// declaration shape by evaluating the declaration expression and installing
-// the resulting function on the current global.
-static bool EvalGlobalFix(JSContext* cx, unsigned argc, JS::Value* vp) {
-  JS::CallArgs args = JS::CallArgsFromVp(argc, vp);
-  JS::RootedObject callee(cx, &args.callee());
-  JS::RootedObject global(cx, JS::CurrentGlobalOrNull(cx));
-  if (args.thisv().isObject()) global = &args.thisv().toObject();
-  if (!callee || !global) return false;
-  // An iframe's contentWindow is a WindowProxy. Indirect eval uses the
-  // current realm, not the receiver's, so enter the target's realm before
-  // calling the original eval; otherwise w.eval(code) declares on the caller.
-  JS::RootedObject target(cx, UnwrapPageProxy(global));
-  JSAutoRealm realm(cx, target);
-  JS::RootedValue original(cx);
-  if (!JS_GetProperty(cx, callee, "__ruyijsOriginalEval", &original) ||
-      !original.isObject()) {
-    return false;
-  }
-  JS::RootedValue result(cx);
-  if (!JS_CallFunctionValue(cx, target, original,
-                            JS::HandleValueArray::fromMarkedLocation(argc, args.array()),
-                            &result)) {
-    return false;
-  }
-  if (argc > 0) {
-    JS::RootedValue sourceValue(cx, args[0]);
-    if (sourceValue.isObject()) {
-      JS::RootedObject sourceObject(cx, &sourceValue.toObject());
-      JS::RootedValue toString(cx);
-      JS::RootedValue converted(cx);
-      if (JS_GetProperty(cx, sourceObject, "toString", &toString) &&
-          toString.isObject() &&
-          JS_CallFunctionValue(cx, sourceObject, toString,
-                               JS::HandleValueArray::empty(), &converted) &&
-          converted.isString()) {
-        sourceValue.set(converted);
-      } else {
-        JS_ClearPendingException(cx);
-      }
-    }
-    JS::RootedString text(cx, sourceValue.isString() ? sourceValue.toString() : nullptr);
-    // The narrowed repair only targets the 156-byte XOR decoder factory.
-    // Do not copy/encode the multi-megabyte VM sources that CF evals in a
-    // loop; that work is pure overhead and delays the page watchdog.
-    JS::UniqueChars utf8 = (text && JS_GetStringLength(text) <= 4096)
-                               ? JS_EncodeStringToUTF8(cx, text) : nullptr;
-    if (utf8) {
-      std::string source(utf8.get());
-      if (source.rfind("function ", 0) == 0 &&
-          source.find("charCodeAt") != std::string::npos &&
-          source.find("Uint8Array") != std::string::npos) {
-        const size_t paren = source.find('(');
-        if (paren != std::string::npos && paren > 9) {
-          const std::string name = source.substr(9, paren - 9);
-          if (!name.empty()) {
-            JS::RootedValue fn(cx);
-            const std::string wrapped = "(" + source + ")";
-            JS::SourceText<mozilla::Utf8Unit> sourceText;
-            JS::CompileOptions options(cx);
-            if (sourceText.init(cx, wrapped.c_str(), wrapped.size(),
-                                JS::SourceOwnership::Borrowed) &&
-                JS::Evaluate(cx, options, sourceText, &fn) && fn.isObject()) {
-              JS::RootedString nameString(cx, JS_AtomizeAndPinString(cx, name.c_str()));
-              JS::RootedId id(cx, JS::PropertyKey::fromPinnedString(nameString));
-              if (!JS_DefinePropertyById(cx, global, id, fn, JSPROP_ENUMERATE))
-                return false;
-            } else {
-              JS_ClearPendingException(cx);
-            }
-          }
-        }
-      }
-    }
-  }
-  args.rval().set(result);
-  return true;
-}
-
 JSObject* CreatePage(JSContext* cx, JS::HandleObject sameOrigin, bool withWindowProxy) {
   JS::RealmOptions options;
   if (sameOrigin) options.creationOptions().setExistingCompartment(sameOrigin);
@@ -237,24 +154,25 @@ JSObject* CreatePage(JSContext* cx, JS::HandleObject sameOrigin, bool withWindow
   JS::RootedObject page(cx, JS_NewGlobalObject(cx, &kPageClass, nullptr,
       JS::DontFireOnNewGlobalHook, options));
   if (!page) return nullptr;
+  // Install the SpiderMonkey Debugger while cx is still in the caller realm
+  // (a different compartment from the new page). Each navigation creates a
+  // new page global, so the hook must be attached per page.
+#ifdef RUYIJS_HAVE_DEBUGGER_DUMP
+  if (getenv("RUYIJS_DEBUGGER_DUMP")) {
+    js::standalone_trace::InstallDebuggerForPage(cx, page);
+  }
+#endif
   {
     JSAutoRealm realm(cx, page);
     if (withWindowProxy) {
       JS::RootedObject proxy(cx, NewPageWindowProxy(cx, page));
       if (!proxy) return nullptr;
-      js::ruyijs_window_proxy::SetWindowProxy(cx, page, proxy);
+      // no-trace build: js::ruyijs_window_proxy::SetWindowProxy is gone with the
+      // trace commit, so the global keeps its stock internal WindowProxy. The
+      // proxy object above is still created and rooted for callers that expect
+      // one, but it is not installed as the page's WindowProxy hook.
     }
     if (!JS::InitRealmStandardClasses(cx)) return nullptr;
-    {
-      JS::RootedValue original(cx);
-      if (!JS_GetProperty(cx, page, "eval", &original) || !original.isObject())
-        return nullptr;
-      JSFunction* wrapper = JS_DefineFunction(cx, page, "eval", EvalGlobalFix, 1, 0);
-      if (!wrapper) return nullptr;
-      JS::RootedObject wrapperObject(cx, JS_GetFunctionObject(wrapper));
-      if (!JS_DefineProperty(cx, wrapperObject, "__ruyijsOriginalEval", original, 0))
-        return nullptr;
-    }
     JS_FireOnNewGlobalObject(cx, page);
   }
   return page;

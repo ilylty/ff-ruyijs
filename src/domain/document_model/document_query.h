@@ -97,11 +97,22 @@ inline NodeId DocumentAggregate::body_id() const noexcept {
 }
 inline NodeId DocumentAggregate::focused_id() const noexcept {
   const Node* node = focused_id_ ? get_node(focused_id_) : nullptr;
-  while (node && node->parent_id()) node = get_node(node->parent_id());
+  while (node) {
+    const NodeId next = node->parent_id() ? node->parent_id() : node->shadow_host_id();
+    if (!next) break;
+    node = get_node(next);
+  }
   return node && node->id() == id() ? focused_id_ : 0;
 }
 inline NodeId DocumentAggregate::active_element_id() const noexcept {
-  if (const NodeId focused = focused_id()) return focused;
+  if (NodeId focused = focused_id()) {
+    // Retarget shadow-tree focus to the outermost shadow host in light DOM.
+    for (;;) {
+      const Node* root = get_node(root_id(focused));
+      if (!root || !root->shadow_host_id()) return focused;
+      focused = root->shadow_host_id();
+    }
+  }
   return mode_ == DocumentMode::Html ? body_id() : document_element_id();
 }
 inline DomString DocumentAggregate::title16() const {

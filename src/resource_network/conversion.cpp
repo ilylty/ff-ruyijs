@@ -6,6 +6,7 @@
 #include "js/Object.h"
 #include "js/Id.h"
 #include "js/PropertyAndElement.h"
+#include "js/Wrapper.h"
 #include "js/Promise.h"
 #include "js/PropertyDescriptor.h"
 #include "js/StableStringChars.h"
@@ -109,9 +110,10 @@ bool HeaderPairsArgument(JSContext* cx, JS::HandleValue value, HeaderPairs* head
   if (value.isUndefined()) return true;
   if (!value.isObject()) return Error(cx, "headers must be an object or pair list");
   JS::RootedObject object(cx, &value.toObject());
-  if (JS::GetClass(object) == &kHeadersClass) {
+  JSObject* unwrapped = js::CheckedUnwrapStatic(object);
+  if (unwrapped && JS::GetClass(unwrapped) == &kHeadersClass) {
     HeaderRecord* record = nullptr;
-    auto slot = JS::GetReservedSlot(object, 0);
+    auto slot = JS::GetReservedSlot(unwrapped, 0);
     if (slot.isUndefined()) return Error(cx, "headers requires a Headers object");
     record = static_cast<HeaderRecord*>(slot.toPrivate());
     for (size_t index = 0;; ++index) {
@@ -122,29 +124,30 @@ bool HeaderPairsArgument(JSContext* cx, JS::HandleValue value, HeaderPairs* head
       headers->emplace_back(std::move(name), std::move(field));
     }
   }
-  bool array = false;
-  if (!JS::IsArrayObject(cx, object, &array)) return false;
-  if (array) {
-    uint32_t length = 0;
-    if (!JS::GetArrayLength(cx, object, &length) || length > 256)
-      return Error(cx, "Too many headers");
-    for (uint32_t index = 0; index < length; ++index) {
-      JS::RootedValue row(cx);
-      bool rowArray = false;
-      uint32_t width = 0;
-      JS::RootedObject pair(cx);
-      JS::RootedValue name(cx), field(cx);
-      std::string key, item;
-      if (!JS_GetElement(cx, object, index, &row) || !row.isObject())
-        return Error(cx, "Invalid header");
-      pair = &row.toObject();
-      if (!JS::IsArrayObject(cx, pair, &rowArray) || !rowArray ||
-          !JS::GetArrayLength(cx, pair, &width) || width != 2 ||
-          !JS_GetElement(cx, pair, 0, &name) || !JS_GetElement(cx, pair, 1, &field) ||
-          !Convert(cx, name, &key) || !Convert(cx, field, &item)) return Error(cx, "Invalid header");
-      headers->emplace_back(std::move(key), std::move(item));
+  JS::ForOfIterator iterator(cx);
+  if (!iterator.init(value, JS::ForOfIterator::AllowNonIterable)) return false;
+  if (iterator.valueIsIterable()) {
+    JS::RootedValue row(cx);
+    bool done = false;
+    while (true) {
+      if (!iterator.next(&row, &done)) return false;
+      if (done) return true;
+      if (!row.isObject()) return Error(cx, "Invalid header");
+      JS::ForOfIterator inner(cx);
+      if (!inner.init(row)) return false;
+      JS::RootedValue item(cx);
+      bool innerDone = false;
+      std::string parts[2];
+      int count = 0;
+      while (true) {
+        if (!inner.next(&item, &innerDone)) return false;
+        if (innerDone) break;
+        if (count >= 2) return Error(cx, "Headers entry must contain exactly two items");
+        if (!Convert(cx, item, &parts[count++])) return false;
+      }
+      if (count != 2) return Error(cx, "Headers entry must contain exactly two items");
+      headers->emplace_back(std::move(parts[0]), std::move(parts[1]));
     }
-    return true;
   }
   JS::RootedIdVector keys(cx);
   if (!js::GetPropertyKeys(cx, object, JSITER_OWNONLY | JSITER_HIDDEN | JSITER_SYMBOLS, &keys))

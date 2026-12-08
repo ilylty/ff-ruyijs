@@ -39,33 +39,27 @@ bool Call(JSContext* cx, unsigned argc, JS::Value* vp) {
   }
 
   const unsigned count = method == Close || method == HasFocus ? 0 : argc;
+  State& owner = entry->owner ? *entry->owner : state;  // The document's own parser.
   DomString text;
   for (unsigned i = 0; i < count; ++i) {
-    JS::RootedString converted(cx, JS::ToString(cx, args[i]));
-    if (converted && (method == Write || method == Writeln)) {
-      JS::RootedValue value(cx, JS::StringValue(converted));
+    if (method == Write || method == Writeln) {
       DomString part;
-      if (!String(cx, value, &part)) return false;
+      if (!TrustedString(cx, owner, args[i], web_trusted_types::ValueKind::HTML,
+                         method == Write ? "Document write" : "Document writeln", &part))
+        return false;
       text += part;
       continue;
     }
-    if (!converted) {
-      // Public write/writeln discard each failed conversion and continue.
-      // Never swallow an engine termination or an allocation failure.
-      if ((method != Write && method != Writeln) ||
-          JS_IsThrowingOutOfMemory(cx) || !JS_IsExceptionPending(cx)) return false;
-      JS_ClearPendingException(cx);
-    }
+    JS::RootedString converted(cx, JS::ToString(cx, args[i]));
+    if (!converted) return false;
   }
   if (method == Write || method == Writeln) {
     if (method == Writeln) text += u'\n';
     bool written = false;
-    State& owner = entry->owner ? *entry->owner : state;  // The document's own parser.
     if (!owner.Check(owner.model.ParserWrite(entry->key, text, &written))) return false;
     args.rval().setUndefined();
     return true;
   }
-  State& owner = entry->owner ? *entry->owner : state;  // The document's own parser.
   if (method == Open) {
     bool opened = false;
     if (!owner.Check(owner.model.OpenParse(entry->key, &opened))) return false;
@@ -74,7 +68,7 @@ bool Call(JSContext* cx, unsigned argc, JS::Value* vp) {
     if (!owner.Check(owner.model.CloseParse(entry->key))) return false;
     args.rval().setUndefined();
   } else if (method == HasFocus) {
-    args.rval().setBoolean(true);
+    args.rval().setBoolean(Same(owner.main, entry->key));
   } else {
     args.rval().setUndefined();
   }

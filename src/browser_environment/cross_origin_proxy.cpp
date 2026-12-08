@@ -10,6 +10,7 @@
 #include "js/CallAndConstruct.h"
 #include "js/PropertyAndElement.h"
 #include "js/PropertyDescriptor.h"
+#include "js/Realm.h"
 #include "js/Symbol.h"
 #include "js/Wrapper.h"
 #include <algorithm>
@@ -332,8 +333,12 @@ struct Handler final : js::BaseProxyHandler {
     std::string name;
     if (!Named(cx, id, &name)) return false;
     const Member* member = id.isString() ? Find(name) : nullptr;
-    if (member && member->settable)
-      return JS_SetProperty(cx, target, name.c_str(), v) && result.succeed();
+    if (member && member->settable) {
+      JS::RootedValue wrapped(cx, v);
+      JSAutoRealm realm(cx, target);
+      if (!JS_WrapValue(cx, &wrapped)) return false;
+      return JS_SetProperty(cx, target, name.c_str(), wrapped) && result.succeed();
+    }
     if (!member) {
       JS::Rooted<mozilla::Maybe<JS::PropertyDescriptor>> desc(cx);
       if (!CrossOwn(cx, proxy, id, &desc)) return false;

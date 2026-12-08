@@ -32,7 +32,12 @@ bool PutNumber(JSContext* cx, JS::HandleObject init, const char* name, uint32_t 
   JS::RootedValue number(cx, JS::NumberValue(value));
   return JS_DefineProperty(cx, init, name, number, JSPROP_ENUMERATE);
 }
-bool PutSample(JSContext* cx, JS::HandleObject init, JS::HandleString source, bool report) {
+bool PutSample(JSContext* cx, JS::HandleObject init, JS::HandleString source, bool report,
+               bool preformatted = false) {
+  if (preformatted) {
+    JS::RootedString text(cx, report && source ? source.get() : JS_GetEmptyString(cx));
+    return text && JS_DefineProperty(cx, init, "sample", text, JSPROP_ENUMERATE);
+  }
   // Donor CSPViolationData::MaybeTruncateSampleWithEllipsis: bound the copy,
   // extend past a low surrogate at the boundary, and append a localized ellipsis.
   char16_t chars[42];
@@ -65,8 +70,17 @@ bool ReportViolation(State& state, JS::HandleObject element, const Violation& vi
     line = 0;
   JSAutoRealm realm(cx, state.page);
   const std::string document_uri = Strip(state.DocumentUrl());
+  const bool trusted_types_blocked =
+      blocked == "trusted-types-sink" || blocked == "trusted-types-policy";
   const std::string blocked_uri =
-      blocked == "inline" || blocked == "eval" ? blocked : Strip(blocked);
+      blocked == "inline" || blocked == "eval" || trusted_types_blocked
+          ? blocked : Strip(blocked);
+  JS::RootedString wrapped_source(cx);
+  if (script_source) {
+    JS::RootedValue val(cx, JS::StringValue(script_source));
+    if (!JS_WrapValue(cx, &val)) return false;
+    wrapped_source = val.toString();
+  }
   JS::RootedObject init(cx, JS_NewPlainObject(cx));
   if (!init || !JS_DefineProperty(cx, init, "bubbles", JS::TrueHandleValue, JSPROP_ENUMERATE) ||
       !JS_DefineProperty(cx, init, "composed", JS::TrueHandleValue, JSPROP_ENUMERATE) ||
@@ -75,8 +89,8 @@ bool ReportViolation(State& state, JS::HandleObject element, const Violation& vi
       !Put(cx, init, "violatedDirective", violation.directive) ||
       !Put(cx, init, "effectiveDirective", violation.directive) ||
       !Put(cx, init, "originalPolicy", violation.policy) || !Put(cx, init, "sourceFile", source) ||
-      !PutSample(cx, init, script_source, violation.report_sample) ||
-      !Put(cx, init, "disposition", "enforce") ||
+      !PutSample(cx, init, wrapped_source, violation.report_sample, trusted_types_blocked) ||
+      !Put(cx, init, "disposition", violation.report_only ? "report" : "enforce") ||
       !PutNumber(cx, init, "statusCode", 0) || !PutNumber(cx, init, "lineNumber", line) ||
       !PutNumber(cx, init, "columnNumber", line ? column.oneOriginValue() : 0))
     return false;

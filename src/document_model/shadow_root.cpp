@@ -33,7 +33,25 @@ bool Read(JSContext* cx, unsigned argc, JS::Value* vp) {
       DomString html;
       return state.Check(state.model.InnerHtml(entry->key, &html)) && Value(cx, DomStringView(html), args.rval());
     }
-    case 7: case 8: case 11: case 12: args.rval().setNull(); return true;
+    case 7: {
+      args.rval().setNull();
+      NodeSnapshot snap;
+      if (!state.Check(state.model.Inspect(entry->key, &snap))) return false;
+      if (!snap.is_connected || !Same(snap.composed_root, state.main)) return true;
+      NodeKey focused;
+      if (!state.Check(state.model.FocusedElement(state.main, &focused))) return false;
+      if (!focused.node) return true;
+      NodeKey target;
+      bool inShadow = false;
+      if (!state.Check(state.model.Retarget(focused, &state.model, entry->key, &target, &inShadow)))
+        return false;
+      bool inside = false;
+      if (target.node && !Same(target, entry->key) &&
+          state.Check(state.model.AncestorOrSelf(entry->key, target, &inside)) && inside)
+        return state.Wrap(target, args.rval());
+      return true;
+    }
+    case 8: case 11: case 12: args.rval().setNull(); return true;
   }
   return ThrowDOM(state, "NotSupportedError", "ShadowRoot capability awaits its original subsystem port");
 }
@@ -47,7 +65,9 @@ bool Write(JSContext* cx, unsigned argc, JS::Value* vp) {
   if (slot != 6) return ThrowDOM(state, "NotSupportedError", "ShadowRoot capability awaits its original subsystem port");
   if (!argc) return TypeError(cx, "innerHTML setter requires a value");
   DomString html;
-  if (!String(cx, args[0], &html, true) || !state.Check(state.model.SetInnerHtml(entry->key, html))) return false;
+  if (!TrustedString(cx, state, args[0], web_trusted_types::ValueKind::HTML,
+                     "ShadowRoot innerHTML", &html, true) ||
+      !state.Check(state.model.SetInnerHtml(entry->key, html))) return false;
   args.rval().setUndefined(); return true;
 }
 bool Call(JSContext* cx, unsigned argc, JS::Value* vp) {
@@ -140,7 +160,9 @@ bool Call(JSContext* cx, unsigned argc, JS::Value* vp) {
   if (slot == 19) {
     if (!argc) return TypeError(cx, "setHTMLUnsafe requires markup");
     DomString html;
-    if (!String(cx, args[0], &html) || !state.Check(state.model.SetInnerHtml(entry->key, html))) return false;
+    if (!TrustedString(cx, state, args[0], web_trusted_types::ValueKind::HTML,
+                       "ShadowRoot setHTMLUnsafe", &html) ||
+        !state.Check(state.model.SetInnerHtml(entry->key, html))) return false;
     args.rval().setUndefined(); return true;
   }
   return ThrowDOM(state, "NotSupportedError", "ShadowRoot capability awaits its original subsystem port");

@@ -71,7 +71,8 @@ bool Tag(JSContext* cx, JS::HandleObject object, const char* text) {
 }
 // The Headers owner builds an object of its own class from already-converted
 // pairs: Request and Response reuse it instead of holding a header container.
-bool HeaderObject(State& s, const HeaderPairs& pairs, JS::MutableHandleObject result, bool immutable) {
+bool HeaderObject(State& s, const HeaderPairs& pairs, JS::MutableHandleObject result, bool immutable,
+                  HeaderGuard guard) {
   JSContext* cx = s.cx;
   HeaderDraft* raw = nullptr;
   if (!Report(cx, NewDraft(&raw))) return false;
@@ -84,7 +85,7 @@ bool HeaderObject(State& s, const HeaderPairs& pairs, JS::MutableHandleObject re
   JS::RootedObject object(cx, JS_NewObjectWithGivenProto(cx, &kHeadersClass, prototype));
   if (!object) return false;
   HeaderRecord* record = nullptr;
-  if (!Report(cx, CreateHeaders(s.arena, raw, &record))) return false;
+  if (!Report(cx, CreateHeaders(s.arena, raw, &record, guard))) return false;
   if (immutable) MakeHeadersImmutable(record);
   JS::SetReservedSlot(object, 0, JS::PrivateValue(record));
   result.set(object);

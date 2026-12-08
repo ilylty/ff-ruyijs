@@ -19,12 +19,9 @@ static bool InvokeMicrotask(JSContext* cx, unsigned argc, JS::Value* vp) {
     args.rval().setUndefined();
     return true;
   }
-  if (s->microExecuted >= 100000) ok = Error(cx, "Native microtask execution limit exceeded", true);
-  else {
-    ++s->microExecuted;
-    JS::RootedValue result(cx);
-    ok = JS::Call(cx, JS::UndefinedHandleValue, callback, JS::HandleValueArray::empty(), &result);
-  }
+  ++s->microExecuted;
+  JS::RootedValue result(cx);
+  ok = JS::Call(cx, JS::UndefinedHandleValue, callback, JS::HandleValueArray::empty(), &result);
   if (!ok) {
     CaptureOperationFailure(cx);
     JS_ClearPendingException(cx);
@@ -36,7 +33,7 @@ static bool InvokeMicrotask(JSContext* cx, unsigned argc, JS::Value* vp) {
 bool EnqueueMicrotask(State& s, JS::HandleValue callback) {
   if (!callback.isObject() || !JS::IsCallable(&callback.toObject()))
     return Error(s.cx, "queueMicrotask requires a callable callback");
-  if (s.microPending >= 100000 || s.microEnqueued >= 100000)
+  if (s.microPending >= 100000)
     return Error(s.cx, "Native microtask enqueue limit exceeded", true);
   JS::RootedFunction fn(s.cx, js::NewFunctionWithReserved(s.cx, InvokeMicrotask, 0, 0, nullptr));
   if (!fn) return false;
@@ -60,6 +57,7 @@ bool Microtask(JSContext* cx, unsigned argc, JS::Value* vp) {
   // realm, so a call from an iframe realm delivers through the same queue
   // instead of opening a second one.
   JSAutoRealm realm(s->cx, s->page);
+  if (!JS_WrapValue(s->cx, &callback)) return false;
   if (!EnqueueMicrotask(*s, callback)) return false;
   args.rval().setUndefined();
   return true;

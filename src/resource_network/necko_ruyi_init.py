@@ -5,7 +5,7 @@ import zlib
 
 from necko.client import NeckoError
 
-_HOP_BY_HOP = {"content-encoding", "transfer-encoding", "content-length", "connection"}
+_HOP_BY_HOP = {"transfer-encoding", "connection"}
 
 
 class RequestControl:
@@ -70,23 +70,31 @@ def header_pairs(response):
 
 
 def decode_body(payload, encoding):
-    coding = encoding.lower().strip()
-    if coding in ("", "identity"):
+    if not payload:
         return payload
-    if coding == "gzip":
-        return gzip.decompress(payload)
-    if coding == "deflate":
-        try:
-            return zlib.decompress(payload)
-        except zlib.error:
-            return zlib.decompress(payload, -zlib.MAX_WBITS)
-    if coding == "br":
-        import brotli
-        return brotli.decompress(payload)
-    if coding == "zstd":
-        import zstandard
-        return zstandard.ZstdDecompressor().decompress(payload)
-    raise ValueError("Unsupported content encoding")
+    codings = [part.strip().lower() for part in encoding.split(",") if part.strip()]
+    if not codings:
+        return payload
+    out = payload
+    for coding in reversed(codings):
+        if coding == "identity":
+            continue
+        elif coding in ("gzip", "x-gzip"):
+            out = gzip.decompress(out)
+        elif coding == "deflate":
+            try:
+                out = zlib.decompress(out)
+            except zlib.error:
+                out = zlib.decompress(out, -zlib.MAX_WBITS)
+        elif coding == "br":
+            import brotli
+            out = brotli.decompress(out)
+        elif coding == "zstd":
+            import zstandard
+            out = zstandard.ZstdDecompressor().decompress(out)
+        else:
+            raise ValueError("Unsupported content encoding")
+    return out
 
 
 def elapsed_ms(control):

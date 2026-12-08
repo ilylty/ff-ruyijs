@@ -25,7 +25,12 @@ class Native:
         self.versions = {}
         self.incremental = {"hits": 0, "misses": 0,
                             "disabled": bool(getattr(args, "no_incremental", False)),
-                            "reuse": bool(getattr(args, "reuse_objects", False))}
+                            "reuse": bool(getattr(args, "reuse_objects", False)),
+                            "no_compile": os.environ.get("RUYIJS_FORCE_INCREMENTAL_NO_COMPILE") in ("1", "true", "True")}
+        if self.incremental["no_compile"]:
+            # 硬约束：禁止任何本地翻译单元重编译。传入 --no-incremental 与之冲突。
+            if self.incremental["disabled"]:
+                raise RuntimeError("RUYIJS_FORCE_INCREMENTAL_NO_COMPILE=1 与 --no-incremental 冲突")
         self._stamps = {}
 
     def _stamp(self, path):
@@ -230,6 +235,10 @@ class Native:
             except (OSError, KeyError, ValueError, json.JSONDecodeError):
                 pass
         self.incremental["misses"] += 1
+        if self.incremental["no_compile"]:
+            raise RuntimeError(
+                "RUYIJS_FORCE_INCREMENTAL_NO_COMPILE=1: 禁止重编译，但翻译单元 %s 缓存未命中；"
+                "源文件 %s 已变化或缺少 .o/缓存，请先单独重编 donor" % (name, source))
         try:
             self.run(command, name)
         finally:
@@ -495,7 +504,18 @@ class Native:
         stem = executable.stem
         flags = ["-OUT:" + str(executable),
                  "-PDB:" + str(self.directory / (stem + ".pdb")),
-                 "-IMPLIB:" + str(self.directory / (stem + ".lib")), "-MACHINE:X64"]
+                 "-IMPLIB:" + str(self.directory / (stem + ".lib")), "-MACHINE:X64",
+                 # PBL dispatch + trace hooks recurse on the Windows thread
+                 # stack; the default 1 MiB overflows under JSVMP workloads.
+                 "/STACK:0x8000000"]
+        # gfx-parts compiled with 14.51 STL references unsigned max_element
+        # symbols that 14.50 CRT names differently. Pure aliases; no trace change.
+        flags += ["/ALTERNATENAME:__std_max_element_1u=__std_max_element_1",
+                  "/ALTERNATENAME:__std_max_element_2u=__std_max_element_2"]
+        for _kind in ("max_element", "min_element", "minmax_element"):
+            for _suffix in ("d", "f"):
+                flags.append(
+                    f"/ALTERNATENAME:__std_{_kind}_{_suffix}_=__std_{_kind}_{_suffix}")
         for key in ("WIN32_CONSOLE_EXE_LDFLAGS", "WIN32_EXE_DEFAULT_LDFLAGS"):
             flags.extend(self.donor.substs[key])
         flags += self.donor.flags("COMPUTED_LDFLAGS")

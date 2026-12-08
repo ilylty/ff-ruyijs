@@ -91,9 +91,48 @@ static bool Call(JSContext* cx, unsigned argc, JS::Value* vp) {
       return TypeError(cx, "Element method has too few arguments");
     DomString namespace_uri, local, value;
     if (!String(cx, args[0], &namespace_uri, true) || !String(cx, args[1], &local)) return false;
-    if (op == SetAttributeNS && !String(cx, args[2], &value)) return false;
     State& state = *entry->owner;
     if (op == SetAttributeNS) {
+      bool ttChecked = false;
+      if (web_trusted_types::RequiresTrustedTypes(cx, state.page)) {
+        NodeSnapshot snap;
+        if (state.model.Inspect(entry->key, &snap).code == ErrorCode::None &&
+            snap.kind == NodeKind::Element && snap.local_name) {
+          DomString tag = *snap.local_name;
+          DomString attr = local;
+          for (auto& c : tag) if (c >= u'A' && c <= u'Z') c = char16_t(c + 32);
+          for (auto& c : attr) if (c >= u'A' && c <= u'Z') c = char16_t(c + 32);
+          const bool html = !snap.namespace_uri || *snap.namespace_uri == u"http://www.w3.org/1999/xhtml";
+          const bool svg = snap.namespace_uri && *snap.namespace_uri == u"http://www.w3.org/2000/svg";
+          const bool mathml = snap.namespace_uri && *snap.namespace_uri == u"http://www.w3.org/1998/Math/MathML";
+          const bool xlink = namespace_uri == u"http://www.w3.org/1999/xlink";
+          if (namespace_uri.empty() && (html || svg || mathml) &&
+              web_trusted_types::IsEventHandlerAttribute(attr)) {
+            std::string sink = "Element ";
+            for (char16_t c : attr) sink.push_back(char(c));
+            if (!TrustedString(cx, state, args[2], web_trusted_types::ValueKind::Script,
+                               sink.c_str(), &value))
+              return false;
+            ttChecked = true;
+          } else if (html && tag == u"iframe" && namespace_uri.empty() && attr == u"srcdoc") {
+            if (!TrustedString(cx, state, args[2], web_trusted_types::ValueKind::HTML,
+                               "HTMLIFrameElement srcdoc", &value))
+              return false;
+            ttChecked = true;
+          } else if (html && tag == u"script" && namespace_uri.empty() && attr == u"src") {
+            if (!TrustedString(cx, state, args[2], web_trusted_types::ValueKind::ScriptURL,
+                               "HTMLScriptElement src", &value))
+              return false;
+            ttChecked = true;
+          } else if (svg && tag == u"script" && (namespace_uri.empty() || xlink) && attr == u"href") {
+            if (!TrustedString(cx, state, args[2], web_trusted_types::ValueKind::ScriptURL,
+                               "SVGScriptElement href", &value))
+              return false;
+            ttChecked = true;
+          }
+        }
+      }
+      if (!ttChecked && !String(cx, args[2], &value)) return false;
       if (!state.Check(state.model.SetAttributeNS(entry->key, namespace_uri, local, value))) return false;
       args.rval().setUndefined(); return true;
     }
@@ -109,9 +148,46 @@ static bool Call(JSContext* cx, unsigned argc, JS::Value* vp) {
   if (argc < (op == SetAttribute ? 2u : 1u)) return TypeError(cx, "Element method has too few arguments");
   DomString name, value;
   if (!String(cx, args[0], &name)) return false;
-  if (op == SetAttribute && !String(cx, args[1], &value)) return false;
   State& state = *entry->owner;
   if (op == SetAttribute) {
+    bool ttChecked = false;
+    if (web_trusted_types::RequiresTrustedTypes(cx, state.page)) {
+      NodeSnapshot snap;
+      if (state.model.Inspect(entry->key, &snap).code == ErrorCode::None &&
+          snap.kind == NodeKind::Element && snap.local_name) {
+        DomString tag = *snap.local_name;
+        DomString attr = name;
+        for (auto& c : tag) if (c >= u'A' && c <= u'Z') c = char16_t(c + 32);
+        for (auto& c : attr) if (c >= u'A' && c <= u'Z') c = char16_t(c + 32);
+        const bool html = !snap.namespace_uri || *snap.namespace_uri == u"http://www.w3.org/1999/xhtml";
+        const bool svg = snap.namespace_uri && *snap.namespace_uri == u"http://www.w3.org/2000/svg";
+        const bool mathml = snap.namespace_uri && *snap.namespace_uri == u"http://www.w3.org/1998/Math/MathML";
+        if ((html || svg || mathml) && web_trusted_types::IsEventHandlerAttribute(attr)) {
+          std::string sink = "Element ";
+          for (char16_t c : attr) sink.push_back(char(c));
+          if (!TrustedString(cx, state, args[1], web_trusted_types::ValueKind::Script,
+                             sink.c_str(), &value))
+            return false;
+          ttChecked = true;
+        } else if (html && tag == u"iframe" && attr == u"srcdoc") {
+          if (!TrustedString(cx, state, args[1], web_trusted_types::ValueKind::HTML,
+                             "HTMLIFrameElement srcdoc", &value))
+            return false;
+          ttChecked = true;
+        } else if (html && tag == u"script" && attr == u"src") {
+          if (!TrustedString(cx, state, args[1], web_trusted_types::ValueKind::ScriptURL,
+                             "HTMLScriptElement src", &value))
+            return false;
+          ttChecked = true;
+        } else if (svg && tag == u"script" && attr == u"href") {
+          if (!TrustedString(cx, state, args[1], web_trusted_types::ValueKind::ScriptURL,
+                             "SVGScriptElement href", &value))
+            return false;
+          ttChecked = true;
+        }
+      }
+    }
+    if (!ttChecked && !String(cx, args[1], &value)) return false;
     if (!state.Check(state.model.SetAttribute(entry->key, name, value))) return false;
   } else if (op == RemoveAttribute) {
     if (!state.Check(state.model.RemoveAttribute(entry->key, name))) return false;
@@ -138,11 +214,14 @@ static bool SetMarkup(JSContext* cx, unsigned argc, JS::Value* vp) {
   auto args = JS::CallArgsFromVp(argc, vp);
   Wrapper* entry = NodeReceiver(cx, args.thisv(), NodeKind::Element);
   if (!entry) return false;
-  DomString value;  // [LegacyNullToEmptyString]: null clears the children or markup.
-  if (!String(cx, args.get(0), &value, true)) return false;
   State& state = *entry->owner;
-  Status status = FunctionSlot(args) == 1 ? state.model.ReplaceOuter(entry->key, value)
-                                          : state.model.SetInnerHtml(entry->key, value);
+  const bool outer = FunctionSlot(args) == 1;
+  DomString value;  // [LegacyNullToEmptyString]: null clears the children or markup.
+  if (!TrustedString(cx, state, args.get(0), web_trusted_types::ValueKind::HTML,
+                     outer ? "Element outerHTML" : "Element innerHTML", &value, true))
+    return false;
+  Status status = outer ? state.model.ReplaceOuter(entry->key, value)
+                        : state.model.SetInnerHtml(entry->key, value);
   if (!state.Check(status)) return false;
   args.rval().setUndefined(); return true;
 }
@@ -177,9 +256,11 @@ static bool InsertCall(JSContext* cx, unsigned argc, JS::Value* vp) {
   const int32_t position = AdjacentPosition(text);
   const Adjacent op = Adjacent(FunctionSlot(args));
   if (op == AdjacentHtml) {
-    DomString markup;
-    if (!String(cx, args[1], &markup)) return false;
     State& state = *entry->owner;
+    DomString markup;
+    if (!TrustedString(cx, state, args[1], web_trusted_types::ValueKind::HTML,
+                       "Element insertAdjacentHTML", &markup))
+      return false;
     if (!state.Check(state.model.InsertAdjacent(entry->key, position, markup))) return false;
     args.rval().setUndefined(); return true;
   }

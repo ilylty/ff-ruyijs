@@ -81,10 +81,7 @@ bool XhrConstructor(JSContext* cx, unsigned argc, JS::Value* vp) {
   auto args = JS::CallArgsFromVp(argc, vp);
   NativeConstructorTrace trace(cx, args);
   if (!args.isConstructing()) {
-    JS::RootedString message(cx, JS_NewStringCopyZ(cx, "XMLHttpRequest requires new"));
-    if (!message) return false;
-    JS::RootedValue error(cx, JS::StringValue(message));
-    JS_SetPendingException(cx, error); return false;
+    return Error(cx, "XMLHttpRequest constructor: 'new' is required");
   }
   auto& s = *FunctionOwner(args);
   s.Observe("XMLHttpRequest", "constructor", int(ApiAccess::Construct));

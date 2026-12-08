@@ -7,6 +7,7 @@
 #include "jsfriendapi.h"
 #include "js/CallAndConstruct.h"
 #include "js/PropertyAndElement.h"
+#include "js/Realm.h"
 #include "js/ScriptPrivate.h"
 #include <algorithm>
 #include <cstring>
@@ -23,13 +24,24 @@ bool Forward(JSContext* cx, unsigned argc, JS::Value* vp) {
   JS::RootedValue target(cx, js::GetFunctionNativeReserved(callee, 0));
   JS::RootedString name(cx, js::GetFunctionNativeReserved(callee, 1).toString());
   JS::RootedObject object(cx, &target.toObject());
-  JS::RootedValue method(cx);
   JS::UniqueChars text = JS_EncodeStringToUTF8(cx, name);
-  if (!text || !JS_GetProperty(cx, object, text.get(), &method)) return false;
-  JS::RootedValueVector values(cx);
-  for (unsigned i = 0; i < args.length(); ++i)
-    if (!values.append(args[i])) return false;
-  return JS::Call(cx, target, method, JS::HandleValueArray(values), args.rval());
+  if (!text) return false;
+  JS::RootedValue result(cx);
+  {
+    JSAutoRealm realm(cx, object);
+    JS::RootedValue receiver(cx, JS::ObjectValue(*object));
+    JS::RootedValue method(cx);
+    if (!JS_GetProperty(cx, object, text.get(), &method)) return false;
+    JS::RootedValueVector values(cx);
+    for (unsigned i = 0; i < args.length(); ++i) {
+      JS::RootedValue arg(cx, args[i]);
+      if (!JS_WrapValue(cx, &arg) || !values.append(arg)) return false;
+    }
+    if (!JS::Call(cx, receiver, method, JS::HandleValueArray(values), &result)) return false;
+  }
+  if (!JS_WrapValue(cx, &result)) return false;
+  args.rval().set(result);
+  return true;
 }
 JSObject* NewView(JSContext* cx, const js::BaseProxyHandler* handler, JS::HandleObject real, JSObject* owner) {
   JS::RootedValue priv(cx, JS::ObjectValue(*real));
@@ -52,14 +64,19 @@ JSObject* NewForwarder(JSContext* cx, JS::HandleObject target, const char* name)
   return object;
 }
 bool LocationView(JSContext* cx, State* owner, JS::HandleObject real, JS::MutableHandleValue out) {
-  if (!owner->crossLocation) {
-    JS::RootedObject window(cx, owner->page);
-    JSObject* view = NewView(cx, CrossOriginLocationHandler(), real, window);
-    if (!view) return false;
-    owner->crossLocation = std::make_unique<JS::PersistentRootedObject>(cx, view);
+  JSObject* caller = JS::CurrentGlobalOrNull(cx);
+  for (const auto& entry : owner->crossLocations) {
+    if (entry.first == caller) {
+      out.setObject(*entry.second->get());
+      return JS_WrapValue(cx, out);
+    }
   }
-  out.setObject(*owner->crossLocation->get());
-  return true;
+  JS::RootedObject window(cx, owner->page);
+  JSObject* view = NewView(cx, CrossOriginLocationHandler(), real, window);
+  if (!view) return false;
+  owner->crossLocations.emplace_back(caller, std::make_unique<JS::PersistentRootedObject>(cx, view));
+  out.setObject(*owner->crossLocations.back().second->get());
+  return JS_WrapValue(cx, out);
 }
 // Script privates are otherwise used only by module records (a URL string).
 constexpr int32_t kHostScript = 0x52594a53;
@@ -84,11 +101,31 @@ State* WindowState(JSObject* global) {
     if (window && !state->worker && state->page.get() == window) return state;
   return nullptr;
 }
+namespace {
+bool InheritsOriginState(const State& state) {
+  if (state.sandboxedOrigin || !state.shared) return false;
+  return state.frameUrl.empty() || state.frameUrl == "about:blank" ||
+         state.frameUrl.rfind("about:blank?", 0) == 0 ||
+         state.frameUrl.rfind("about:blank#", 0) == 0 ||
+         state.frameUrl == "about:srcdoc";
+}
+}  // namespace
 bool SameOriginWindows(JSContext* cx, JSObject* viewer, JSObject* target, bool* same) {
   State* a = WindowState(viewer);
   State* b = WindowState(target);
   *same = true;
   if (!a || !b || a == b) return true;
+  while (InheritsOriginState(*a)) {
+    State* parent = WindowState(a->parentWindow);
+    if (!parent || parent == a) break;
+    a = parent;
+  }
+  while (InheritsOriginState(*b)) {
+    State* parent = WindowState(b->parentWindow);
+    if (!parent || parent == b) break;
+    b = parent;
+  }
+  if (a == b) return true;
   OriginValue x, y;
   {
     JSAutoRealm realm(cx, a->page);
@@ -104,18 +141,24 @@ bool SameOriginWindows(JSContext* cx, JSObject* viewer, JSObject* target, bool* 
 }
 bool WindowView(JSContext* cx, JSObject* viewer, JS::HandleObject target, JS::MutableHandleValue out) {
   bool same = true;
-  if (!SameOriginWindows(cx, viewer ? viewer : JS::CurrentGlobalOrNull(cx), target, &same)) return false;
+  JSObject* caller = viewer ? viewer : JS::CurrentGlobalOrNull(cx);
+  if (!SameOriginWindows(cx, caller, target, &same)) return false;
   State* owner = WindowState(target);
   if (same || !owner) {
     out.setObject(*target);
     return JS_WrapValue(cx, out);
   }
-  if (!owner->crossWindow) {
-    JSObject* view = NewView(cx, CrossOriginWindowHandler(), target, target);
-    if (!view) return false;
-    owner->crossWindow = std::make_unique<JS::PersistentRootedObject>(cx, view);
+  JSObject* key = JS::CurrentGlobalOrNull(cx);
+  for (const auto& entry : owner->crossWindows) {
+    if (entry.first == key) {
+      out.setObject(*entry.second->get());
+      return JS_WrapValue(cx, out);
+    }
   }
-  out.setObject(*owner->crossWindow->get());
-  return true;
+  JSObject* view = NewView(cx, CrossOriginWindowHandler(), target, target);
+  if (!view) return false;
+  owner->crossWindows.emplace_back(key, std::make_unique<JS::PersistentRootedObject>(cx, view));
+  out.setObject(*owner->crossWindows.back().second->get());
+  return JS_WrapValue(cx, out);
 }
 }  // namespace ruyijs::browser_environment

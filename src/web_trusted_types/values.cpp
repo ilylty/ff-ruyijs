@@ -37,6 +37,20 @@ bool IsValue(JSObject* object, Kind kind) {
   JSObject* unwrapped = object ? js::CheckedUnwrapStatic(object) : nullptr;
   return unwrapped && JS::GetClass(unwrapped) == &kValueClasses[int(kind)];
 }
+bool IsTrustedScriptObject(JSObject* object) {
+  return IsValue(object, Kind::Script);
+}
+bool GetTrustedValueString(JSContext* cx, JSObject* object, ValueKind kind,
+                           JS::MutableHandleString out, bool* matched) {
+  *matched = false;
+  JSObject* unwrapped = object ? js::CheckedUnwrapStatic(object) : nullptr;
+  if (!unwrapped || JS::GetClass(unwrapped) != &kValueClasses[int(kind)]) return true;
+  JS::RootedValue value(cx, JS::GetReservedSlot(unwrapped, 0));
+  if (!JS_WrapValue(cx, &value)) return false;
+  out.set(value.toString());
+  *matched = true;
+  return true;
+}
 JSObject* NewValue(State& state, Kind kind, JS::HandleString data) {
   JS::RootedObject object(state.cx, state.kit.New(&kValueClasses[int(kind)],
                                                   state.Face(kind).prototype));

@@ -34,15 +34,18 @@ struct DirectiveEntry {
   bool trusted_allow_duplicates = false;
   bool trusted_wildcard = false;
   bool trusted_none = false;
+  bool require_trusted_types_script = false;
 };
 struct Policy {
   std::vector<DirectiveEntry> directives;
   std::string serialized;  // donor nsCSPPolicy::toString: "name src src; name src"
+  bool report_only = false;
 };
 // Parses one serialized policy (directive list); `self` is the document URL
 // that 'self' and scheme-less host sources take their scheme/origin from.
 // Commas separate further policies in one meta value; each is appended.
-void ParsePolicies(std::string_view text, const std::string& self, std::vector<Policy>* out);
+void ParsePolicies(std::string_view text, const std::string& self, std::vector<Policy>* out,
+                   bool report_only = false, bool via_meta = false);
 
 // What one script-execution check concerns.
 struct ScriptRequest {
@@ -58,10 +61,12 @@ struct Violation {
   bool report_sample = false;
   std::string directive;  // effective directive name, e.g. "script-src-elem"
   std::string policy;     // the violated policy's serialization
+  bool report_only = false;
 };
 // Every policy must allow; each violated policy receives its own report.
 std::vector<Violation> Check(const std::vector<Policy>& policies, const ScriptRequest& request,
                              const std::string& self);
+std::vector<Violation> CheckTrustedTypesScript(const std::vector<Policy>& policies);
 // Whether any policy has a hash source applicable to `directive`, so the
 // caller computes digests only when they can matter.
 bool NeedsDigests(const std::vector<Policy>& policies, Directive directive);

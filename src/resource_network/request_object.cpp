@@ -8,6 +8,7 @@
 #include "resource_network/body.h"
 #include "runtime/page_helpers.h"
 #include "jsfriendapi.h"
+#include "js/Array.h"
 #include "js/Conversions.h"
 #include "js/Object.h"
 #include "js/PropertyAndElement.h"
@@ -158,11 +159,19 @@ bool RequestNew(State& state, JS::HandleObject prototype, const RequestDraft& dr
   JS::RootedString integrity(
       cx, JS_NewUCStringCopyN(cx, draft.integrity.data(), draft.integrity.size()));
   JS::RootedString destination(cx, JS_GetEmptyString(cx));
-  if (!object || !HeaderObject(state, draft.headers, &headers) || !method || !url || !mode ||
+  const HeaderGuard guard = draft.mode == "no-cors" ? HeaderGuard::RequestNoCors : HeaderGuard::Request;
+  if (!object || !HeaderObject(state, draft.headers, &headers, false, guard) || !method || !url || !mode ||
       !credentials || !cache || !redirect || !referrer || !policy || !integrity) return false;
   JS::RootedObject holder(cx, NewBodyHolder(state));
   if (!holder) return false;
-  if (signal.isObject()) signal_object = &signal.toObject();
+  if (signal.isObject()) {
+    JS::RootedValueVector list(cx);
+    if (!list.append(signal)) return false;
+    JS::RootedObject arr(cx, JS::NewArrayObject(cx, list));
+    if (!arr) return false;
+    JS::RootedValue arrVal(cx, JS::ObjectValue(*arr));
+    if (!AbortCompose(state, arrVal, &signal_object)) return false;
+  }
   // Publish ownership only after the last fallible allocation.
   CommitBodyHolder(holder, body.get());
   JS::SetReservedSlot(object, kBodySlot, JS::ObjectValue(*holder));

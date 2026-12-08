@@ -7,7 +7,16 @@ Status Mutate(HeaderRecord* record, Mutation operation, std::string_view name, s
   if (operation != Mutation::Delete) {
     status = ValidateValue(value); if (status.code != ErrorCode::None) return status;
   }
-  if (record->immutable) return {ErrorCode::Type, "Headers are immutable"};
+  if (record->guard == HeaderGuard::Immutable) return {ErrorCode::Type, "Headers are immutable"};
+  if (record->guard == HeaderGuard::Request) {
+    if (operation == Mutation::Delete ? domain::forbidden_request_header_name(name)
+                                      : domain::forbidden_request_header(name, value)) return {};
+  } else if (record->guard == HeaderGuard::RequestNoCors) {
+    if (operation == Mutation::Delete ? !domain::no_cors_safelisted_request_header_name(name)
+                                      : !domain::no_cors_safelisted_request_header(name, value)) return {};
+  } else if (record->guard == HeaderGuard::Response) {
+    if (domain::forbidden_response_header_name(name)) return {};
+  }
   try {
     auto candidate = record->headers;
     if (operation == Mutation::Delete) candidate.erase(std::string(name));

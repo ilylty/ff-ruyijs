@@ -3,8 +3,9 @@
 #include <memory>
 
 namespace ruyijs::resource_network {
-void MakeHeadersImmutable(HeaderRecord* record) noexcept { record->immutable=true; }
-bool HeadersImmutable(const HeaderRecord* record) noexcept { return record->immutable; }
+void MakeHeadersImmutable(HeaderRecord* record) noexcept { record->guard = HeaderGuard::Immutable; }
+void SetHeadersGuard(HeaderRecord* record, HeaderGuard guard) noexcept { record->guard = guard; }
+bool HeadersImmutable(const HeaderRecord* record) noexcept { return record->guard == HeaderGuard::Immutable; }
 Status FilterResponseHeaders(const HeaderPairs& input,bool crossOrigin,std::string_view mode,
                              bool credentialsInclude,HeaderPairs* output) noexcept {
   try {
@@ -55,7 +56,7 @@ Status Commit(HeaderRecord* record, domain::HttpHeaders& candidate) noexcept {
   record->headers.swap(candidate);
   return {};
 }
-Status CreateHeaders(HeaderArena* arena, HeaderDraft* draft, HeaderRecord** result) noexcept {
+Status CreateHeaders(HeaderArena* arena, HeaderDraft* draft, HeaderRecord** result, HeaderGuard guard) noexcept {
   try {
     domain::HttpHeaders candidate;
     for (const auto& tuple : draft->tuples) {
@@ -63,10 +64,13 @@ Status CreateHeaders(HeaderArena* arena, HeaderDraft* draft, HeaderRecord** resu
       const auto value = domain::trim_header_value(tuple[1]);
       auto status = ValidateName(tuple[0]); if (status.code != ErrorCode::None) return status;
       status = ValidateValue(value); if (status.code != ErrorCode::None) return status;
+      if (guard == HeaderGuard::Request && domain::forbidden_request_header(tuple[0], value)) continue;
+      if (guard == HeaderGuard::RequestNoCors && !domain::no_cors_safelisted_request_header(tuple[0], value)) continue;
+      if (guard == HeaderGuard::Response && domain::forbidden_response_header_name(tuple[0])) continue;
       candidate.append(tuple[0], std::string(value));
     }
     if (arena->records >= Limits::header_records) return HeaderRange();
-    auto record = std::make_unique<HeaderRecord>(); record->arena = arena;
+    auto record = std::make_unique<HeaderRecord>(); record->arena = arena; record->guard = guard;
     auto status = Commit(record.get(), candidate); if (status.code != ErrorCode::None) return status;
     ++arena->records; Retain(arena); *result = record.release(); return {};
   } catch (...) { return OutOfMemory(); }

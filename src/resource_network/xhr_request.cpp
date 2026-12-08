@@ -9,8 +9,8 @@ bool Open(JSContext* cx, const JS::CallArgs& args, JS::HandleObject self) {
   auto& r = XhrData(self);
   if (args.length() < 2) return Error(cx, "XMLHttpRequest.open requires a method and URL");
   std::string method, input, base, url;
-  if (!args[0].isSymbol() && !EncodeBodyText(cx, args[0], &method)) return false;
-  if (!args[1].isSymbol() && !EncodeBodyText(cx, args[1], &input)) return false;
+  if (!EncodeBodyText(cx, args[0], &method)) return false;
+  if (!EncodeBodyText(cx, args[1], &input)) return false;
   const std::string separators = "()<>@,;:\\\"/[]?={} \t";
   if (method.empty() || std::any_of(method.begin(), method.end(), [&](unsigned char c) {
         return c < 33 || c > 126 || separators.find(char(c)) != std::string::npos;

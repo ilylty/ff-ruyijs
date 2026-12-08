@@ -21,15 +21,16 @@ bool CreateResponse(State& state, const JS::CallArgs& args, int32_t forced_statu
   }
   std::unique_ptr<BodyRecord> body(new (std::nothrow) BodyRecord());
   if (!body) { JS_ReportOutOfMemory(cx); return false; }
-  JS::RootedObject source(cx,forced_status==0?StreamReceiver(args.get(0)):nullptr);
+  JS::RootedObject source(cx,forced_status==0 && !body_text ? StreamReceiver(args.get(0)) : nullptr);
   if (source) body->nullBody=false;
   if (body_text) {
     body->bytes = body_text;
     body->nullBody = false;
   } else if (forced_status == 0 && !source && !BodyInput(state, args.get(0), body.get())) return false;
-  int32_t status = source?200:forced_status;
+  int32_t status = source ? 200 : forced_status;
   JS::RootedString status_text(cx, JS_NewStringCopyZ(cx, ""));
-  HeaderPairs headers = extra;
+  HeaderPairs headers;
+  if (!body_text) headers = extra;
   if (!status_text) return false;
   if (forced_status == 0 && args.get(1).isObject()) {
     JS::RootedObject init(cx, &args[1].toObject());
@@ -39,20 +40,36 @@ bool CreateResponse(State& state, const JS::CallArgs& args, int32_t forced_statu
     if (!value.isUndefined()) {
       double number = 0;
       if (!JS::ToNumber(cx, value, &number)) return false;
-      if (source) {
-        status=std::isfinite(number)?int32_t(std::fmod(std::trunc(number),65536.0)):0;
-        if (status<0) status+=65536;
-      } else {
-        if (number<200 || number>599) return Error(cx,"Response status must be 200-599",true);
-        status=int32_t(number);
-      }
+      int32_t converted = std::isfinite(number) ? int32_t(std::fmod(std::trunc(number), 65536.0)) : 0;
+      if (converted < 0) converted += 65536;
+      if (converted < 200 || converted > 599)
+        return Error(cx, source ? "Response constructor: Invalid response status code."
+                                : "Response status must be 200-599", true);
+      status = converted;
     }
     if (!JS_GetProperty(cx, init, "statusText", &value)) return false;
     if (!value.isUndefined()) {
-      status_text = JS::ToString(cx, value);
+      std::string st;
+      if (!Convert(cx, value, &st)) return false;
+      for (unsigned char c : st) {
+        if (c == '\r' || c == '\n' || (c < 0x20 && c != '\t') || c == 0x7f)
+          return Error(cx, "Response constructor: Invalid statusText.");
+      }
+      status_text = JS_NewStringCopyN(cx, st.data(), st.size());
       if (!status_text) return false;
     }
     if (!source && (!JS_GetProperty(cx,init,"headers",&value) || !HeaderPairsArgument(cx,value,&headers))) return false;
+  }
+  // For Response.json (body_text != nullptr), apply default content-type only if
+  // init.headers did not already provide one (case-insensitive).
+  if (body_text) {
+    bool hasCT = false;
+    for (const auto& field : headers) {
+      std::string lower = field.first;
+      for (char& c : lower) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+      if (lower == "content-type") { hasCT = true; break; }
+    }
+    if (!hasCT) headers.insert(headers.end(), extra.begin(), extra.end());
   }
   // Fetch "initialize a response" step 6.3: the extracted body type becomes Content-Type.
   if (!source && !body_text) AddBodyContentType(*body, &headers);
@@ -64,7 +81,7 @@ bool CreateResponse(State& state, const JS::CallArgs& args, int32_t forced_statu
     return Error(cx,"Response constructor: Body has already been consumed.");
   JS::RootedObject header_object(cx);
   JS::RootedString url(cx, JS_NewStringCopyZ(cx, ""));
-  if (!url || !HeaderObject(state, headers, &header_object)) return false;
+  if (!url || !HeaderObject(state, headers, &header_object, false, HeaderGuard::Response)) return false;
   if (!ResponseNew(state, prototype, body.get(), header_object, status, status_text, url, type,
                    false, result)) return false;
   body.release();

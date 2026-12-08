@@ -119,7 +119,7 @@ bool ResponseObject(State& state, const HttpResult& http, const std::string& url
   const auto& statusText = filtered ? empty : http.statusText;
   JS::RootedString status_text(cx, JS_NewStringCopyZ(cx, statusText.c_str()));
   const auto& finalURL = http.finalURL.empty() ? url : http.finalURL;
-  const auto& responseURL = filtered ? empty : finalURL;
+  const auto& responseURL = opaque ? empty : finalURL;
   JS::RootedString address(cx, JS_NewStringCopyZ(cx, responseURL.c_str()));
   if (!body || !status_text || !address) { JS_ReportOutOfMemory(cx); return false; }
   body->nullBody = filtered || method == "HEAD";

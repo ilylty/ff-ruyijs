@@ -5,6 +5,7 @@
 #include "web_workers/state.h"
 #include "web_workers/handlers.h"
 #include "web_workers/options.h"
+#include "web_trusted_types/realm.h"
 #include "web_workers/bootstrap.h"
 #include "web_workers/clone.h"
 #include "web_workers/error_event.h"
@@ -87,9 +88,16 @@ bool SharedWorkerConstructor(JSContext* cx, unsigned argc, JS::Value* vp) {
   if (!owner.task) return WebKit::Fail(cx, "Worker task port is not installed");
   JS::RootedObject proto(cx);
   if (!state->kit.ConstructProto(args, state->sharedWorker.prototype, &proto)) return false;
+  JS::RootedString urlStr(cx);
+  JS::RootedObject noTarget(cx);
+  if (!web_trusted_types::GetCompliantString(
+          cx, args[0], web_trusted_types::ValueKind::ScriptURL, "SharedWorker constructor",
+          noTarget, false, &urlStr))
+    return false;
+  JS::RootedValue urlVal(cx, JS::StringValue(urlStr));
   std::string url;
   std::u16string name;
-  if (!UrlText(cx, args[0], &url) || !ReadSharedWorkerName(cx, args.get(1), &name)) return false;
+  if (!UrlText(cx, urlVal, &url) || !ReadSharedWorkerName(cx, args.get(1), &name)) return false;
   // The same URL resolution, origin check and Blob loading as the Worker
   // constructor. A Blob URL carries its script in the startup frame; any other
   // same-origin URL is fetched by the shared worker's own network owner.

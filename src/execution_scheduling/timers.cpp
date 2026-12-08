@@ -1,4 +1,5 @@
 #include "execution_scheduling/state.h"
+#include "web_trusted_types/realm.h"
 #include "jsfriendapi.h"
 #include "js/CallAndConstruct.h"
 #include "js/Conversions.h"
@@ -137,10 +138,16 @@ bool Timer(JSContext* cx, unsigned argc, JS::Value* vp) {
   if (!argc) return Error(cx, "Timer requires a handler");
   JS::RootedValue handler(cx, args[0]);
   if (!handler.isObject() || !JS::IsCallable(&handler.toObject())) {
-    JS::RootedString source(cx, JS::ToString(cx, handler));
-    if (!source) return false;
+    JS::RootedString source(cx);
+    JS::RootedObject noTarget(cx);
+    if (!web_trusted_types::GetCompliantString(
+            cx, handler, web_trusted_types::ValueKind::Script,
+            interval ? "Window setInterval" : "Window setTimeout",
+            noTarget, false, &source)) {
+      return false;
+    }
     handler.setString(source);
-    // A blocked string handler is not scheduled; the call returns 0.
+    // A CSP-eval-blocked string handler is not scheduled; the call returns 0.
     bool allowed = true;
     if (!StringHandlerAllowed(cx, source, &allowed)) return false;
     if (!allowed) { args.rval().setInt32(0); return true; }
@@ -152,17 +159,15 @@ bool Timer(JSContext* cx, unsigned argc, JS::Value* vp) {
   {
     std::string handlerText;
     if (JSObject* callable = handler.isObject() ? &handler.toObject() : nullptr) {
-      JS::RootedValue nameValue(cx);
-      JS::RootedObject fnObject(cx, callable);
-      if (JS_GetProperty(cx, fnObject, "name", &nameValue) && nameValue.isString()) {
-        JS::RootedString nameText(cx, nameValue.toString());
-        JS::UniqueChars utf8 = JS_EncodeStringToUTF8(cx, nameText);
-        if (utf8) handlerText = utf8.get();
-      } else {
-        JS_ClearPendingException(cx);
-      }
       JS::RootedFunction function(cx, JS_GetObjectFunction(callable));
       if (function) {
+        JS::RootedString nameText(cx);
+        if (JS_GetFunctionId(cx, function, &nameText) && nameText) {
+          JS::UniqueChars utf8 = JS_EncodeStringToUTF8(cx, nameText);
+          if (utf8) handlerText = utf8.get();
+        } else {
+          JS_ClearPendingException(cx);
+        }
         JSScript* script = JS_GetFunctionScript(cx, function);
         if (script) {
           const char* file = JS_GetScriptFilename(script);

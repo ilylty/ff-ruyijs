@@ -35,7 +35,7 @@ class Realm final {
   // Appends the policies of one <meta http-equiv="Content-Security-Policy">
   // or a Content-Security-Policy response header.
   void AddPolicy(const std::u16string& text);
-  void AddPolicy(const std::string& text);
+  void AddPolicy(const std::string& text, bool report_only = false, bool via_meta = false);
   // A srcdoc / initial about:blank document inherits its creator's policies.
   void InheritFrom(const Realm& creator);
   // A document replaced in this realm (host `load`) starts without policies.
@@ -45,6 +45,11 @@ class Realm final {
   // this policy name. `created` rejects a repeated name unless its directive
   // carries the quoted 'allow-duplicates' keyword.
   bool AllowsPolicyName(const std::string& name, bool created) const;
+  enum class TrustedTypesState { None, ReportOnly, Enforce };
+  TrustedTypesState RequireTrustedTypesForScript() const;
+  // Reports sink-type-mismatch violations for all policies with
+  // require-trusted-types-for 'script'. Sets *blocked if any policy enforces.
+  bool ReportTrustedTypesSinkViolation(const char* sink, JS::HandleString source, bool* blocked);
   // The page-load coordinator brackets parsing: reports made meanwhile are
   // delivered at EndParse, before the document's lifecycle events.
   void BeginParse();
@@ -56,7 +61,7 @@ class Realm final {
                    bool parser_inserted, bool* allowed);
   // Event handler content attribute, before it compiles.
   bool AllowHandler(JS::HandleObject element, JS::HandleString source, bool* allowed);
-  // eval / Function / string timers of this realm.
+  // CSP 'unsafe-eval' check for eval / Function / string timers of this realm.
   bool AllowEval(JS::HandleString source, bool* allowed);
  private:
   std::unique_ptr<State> state_;

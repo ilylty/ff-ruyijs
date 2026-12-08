@@ -66,12 +66,14 @@ struct State final {
   // creator's shared model.
   // Worker mode reuses this realm URL for its immutable startup location.
   std::string frameUrl;
+  bool sandboxedOrigin = false;
+  bool sandboxedScripts = false;
   bool worker = false;
   bool dedicatedWorker = false;  // a DedicatedWorkerGlobalScope (FileSystemSyncAccessHandle)
   ruyijs::domain::browser_environment::WorkerContext workerContext;
   JS::PersistentRootedObject topWindow, parentWindow, frameElement;
-  // This window's cross-origin WindowProxy and Location views (cross_origin.cpp).
-  std::unique_ptr<JS::PersistentRootedObject> crossWindow, crossLocation;
+  // This window's per-caller-realm cross-origin WindowProxy and Location views (cross_origin.cpp).
+  std::vector<std::pair<JSObject*, std::unique_ptr<JS::PersistentRootedObject>>> crossWindows, crossLocations;
   // The Navigator prototype the Navigator instance is built from. The WebGPU
   // owner appends its one "gpu" accessor here; the environment owns the object
   // and nothing else writes to it.

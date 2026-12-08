@@ -131,7 +131,20 @@ std::vector<Violation> Check(const std::vector<Policy>& policies, const ScriptRe
     if (!entry || Allows(*entry, request)) continue;
     // The donor reports the effective directive name (script-src-elem/attr for
     // element and attribute checks, script-src for eval), not the fallback.
-    result.push_back({Has(*entry, Keyword::ReportSample), Name(wanted), policy.serialized});
+    result.push_back({Has(*entry, Keyword::ReportSample), Name(wanted), policy.serialized, policy.report_only});
+  }
+  return result;
+}
+
+std::vector<Violation> CheckTrustedTypesScript(const std::vector<Policy>& policies) {
+  std::vector<Violation> result;
+  for (const auto& policy : policies) {
+    for (const auto& one : policy.directives) {
+      if (one.name == "require-trusted-types-for" && one.require_trusted_types_script) {
+        result.push_back({false, "require-trusted-types-for", policy.serialized, policy.report_only});
+        break;
+      }
+    }
   }
   return result;
 }
@@ -147,6 +160,7 @@ bool NeedsDigests(const std::vector<Policy>& policies, Directive directive) {
 bool AllowsPolicyName(const std::vector<Policy>& policies, const std::string& name,
                       bool created) {
   for (const auto& policy : policies) {
+    if (policy.report_only) continue;
     const DirectiveEntry* entry = nullptr;
     for (const auto& one : policy.directives)
       if (one.name == "trusted-types") { entry = &one; break; }

@@ -13,6 +13,7 @@
 #include "js/PropertyAndElement.h"
 #include "js/String.h"
 #include "js/Symbol.h"
+#include <cmath>
 #include <memory>
 #include <new>
 
@@ -36,13 +37,17 @@ bool Serialize(JSContext* cx, JS::HandleValue data, std::string* body) {
   JS::RootedValue value(cx, data);
   JS::RootedObject replacer(cx);
   JS::RootedValue space(cx, JS::UndefinedValue());
-  if (!JS_Stringify(cx, &value, replacer, space,
-                    [](const char16_t* data, uint32_t length, void* context) {
-                      static_cast<std::u16string*>(context)->append(data, length);
-                      return true;
-                    },
-                    &text)) return false;
-  return Report(cx, ByteString(text.data(), text.size(), body));
+  if (!JS::ToJSON(cx, value, replacer, space,
+                  [](const char16_t* data, uint32_t length, void* context) {
+                    static_cast<std::u16string*>(context)->append(data, length);
+                    return true;
+                  },
+                  &text)) return false;
+  if (text.empty()) return Error(cx, "Response.json: data is not JSON-serializable");
+  JS::RootedString encoded(cx, JS_NewUCStringCopyN(cx, text.data(), text.size()));
+  if (!encoded) return false;
+  JS::RootedValue strVal(cx, JS::StringValue(encoded));
+  return EncodeBodyText(cx, strVal, body);
 }
 
 // Response.json(data, init): the body is the JSON text and content-type
@@ -53,24 +58,9 @@ bool JsonCall(JSContext* cx, unsigned argc, JS::Value* vp) {
   state.Observe("Response", "json", int(ApiAccess::Call));
   std::string body;
   if (!Serialize(cx, args.get(0), &body)) return false;
-  HeaderPairs headers;
-  bool given_headers = false;
-  if (args.get(1).isObject()) {
-    JS::RootedObject init(cx, &args[1].toObject());
-    JS::RootedValue value(cx);
-    if (!JS_GetProperty(cx, init, "headers", &value)) return false;
-    if (!value.isUndefined()) {
-      given_headers = true;
-      if (!HeaderPairsArgument(cx, value, &headers)) return false;
-    }
-  }
-  bool content_type = false;
-  for (const auto& field : headers) content_type = content_type || field.first == "content-type";
-  if (!content_type)
-    headers.emplace_back(std::string("content-type"), std::string("application/json"));
-  (void)given_headers;
+  HeaderPairs extra{std::make_pair(std::string("content-type"), std::string("application/json"))};
   JS::RootedObject object(cx);
-  if (!CreateResponse(state, args, 200, "default", headers, body.c_str(), &object)) return false;
+  if (!CreateResponse(state, args, 0, "default", extra, body.c_str(), &object)) return false;
   args.rval().setObject(*object);
   return true;
 }
@@ -99,20 +89,27 @@ bool RedirectCall(JSContext* cx, unsigned argc, JS::Value* vp) {
   auto args = JS::CallArgsFromVp(argc, vp);
   State& state = *FunctionOwner(args);
   state.Observe("Response", "redirect", int(ApiAccess::Call));
+  if (argc < 1) return Error(cx, "Response.redirect requires a URL");
   std::string input, base, url;
-  if (!Convert(cx, args.get(0), &input) || !PageBaseURL(state, &base) ||
+  if (!EncodeBodyText(cx, args.get(0), &input) || !PageBaseURL(state, &base) ||
       !ResolveURL(base, input, &url)) return Error(cx, "Response.redirect requires a URL");
   int32_t status = 302;
   if (!args.get(1).isUndefined()) {
     double number = 0;
     if (!JS::ToNumber(cx, args.get(1), &number)) return false;
-    status = int32_t(number);
+    status = std::isfinite(number) ? int32_t(std::fmod(std::trunc(number), 65536.0)) : 0;
+    if (status < 0) status += 65536;
   }
   if (status != 301 && status != 302 && status != 303 && status != 307 && status != 308)
     return Error(cx, "Invalid redirect status", true);
   HeaderPairs headers{std::make_pair(std::string("location"), url)};
   JS::RootedObject object(cx);
   if (!CreateResponse(state, args, status, "default", headers, nullptr, &object)) return false;
+  JS::RootedValue headerVal(cx, JS::GetReservedSlot(object, 1));
+  if (headerVal.isObject()) {
+    auto slot = JS::GetReservedSlot(&headerVal.toObject(), 0);
+    if (!slot.isUndefined()) MakeHeadersImmutable(static_cast<HeaderRecord*>(slot.toPrivate()));
+  }
   args.rval().setObject(*object);
   return true;
 }

@@ -201,9 +201,24 @@ bool ReflectedSet(JSContext* cx, unsigned argc, JS::Value* vp) {
   if (!entry) return false;
   args.rval().setUndefined();
   if (prop == InnerText) {
-    DomString text;
-    if (!String(cx, args.get(0), &text)) return false;
     State& state = *entry->owner;
+    DomString text;
+    bool isHtmlScript = false;
+    if (web_trusted_types::RequiresTrustedTypes(cx, state.page)) {
+      NodeSnapshot snap;
+      if (state.model.Inspect(entry->key, &snap).code == ErrorCode::None &&
+          snap.kind == NodeKind::Element && snap.local_name && *snap.local_name == u"script" &&
+          (!snap.namespace_uri || *snap.namespace_uri == u"http://www.w3.org/1999/xhtml")) {
+        isHtmlScript = true;
+      }
+    }
+    if (isHtmlScript) {
+      if (!TrustedString(cx, state, args.get(0), web_trusted_types::ValueKind::Script,
+                         "HTMLScriptElement innerText", &text, true))
+        return false;
+    } else if (!String(cx, args.get(0), &text)) {
+      return false;
+    }
     return state.Check(state.model.SetTextContent(entry->key, text));
   }
   if (prop == Hidden || prop == Draggable || prop == Spellcheck) {

@@ -22,7 +22,9 @@ bool Complete(JS::HandleObject self, uint64_t generation, bool asynchronous) {
   }
   if (!ok) {
     r.response = HttpResult{}; r.state.pending = false;
-    return XhrChange(self, 4) && XhrFire(self, "error") && XhrFire(self, "loadend");
+    if (!XhrChange(self, 4) || !XhrFire(self, "error") || !XhrFire(self, "loadend")) return false;
+    if (!asynchronous) return XhrException(s, "NetworkError");
+    return true;
   }
   r.response = std::move(http);
   JS::SetReservedSlot(self, XResponseCache, JS::UndefinedValue());

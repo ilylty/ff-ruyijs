@@ -206,16 +206,14 @@ bool InstallIframe(State& state) {
 size_t Realm::IframeCount() {
   std::vector<NodeKey> keys;
   State& state = *state_;
-  if (state.model.Query(state.main, QueryKind::TagName, u"iframe", &keys).code !=
-      ErrorCode::None) return 0;
+  if (!IframesIn(state, state.main, &keys)) return 0;
   return keys.size();
 }
 bool Realm::FrameWindowAt(size_t index, JS::MutableHandleValue result) {
   result.setUndefined();
   State& state = *state_;
   std::vector<NodeKey> keys;
-  if (state.model.Query(state.main, QueryKind::TagName, u"iframe", &keys).code != ErrorCode::None ||
-      index >= keys.size()) return true;
+  if (!IframesIn(state, state.main, &keys) || index >= keys.size()) return true;
   FrameLink* link = FindFrame(state, keys[index]);
   if (!link || !link->window) return true;
   JS::RootedObject window(state.cx, link->window);

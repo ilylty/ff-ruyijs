@@ -152,7 +152,8 @@ bool HeaderPairsArgument(JSContext*, JS::HandleValue, HeaderPairs*);
 bool PageBaseURL(State&, std::string*);
 // The Headers owner builds one more object of its own class for a Request or
 // Response; no second header container exists.
-bool HeaderObject(State&, const HeaderPairs&, JS::MutableHandleObject, bool immutable=false);
+bool HeaderObject(State&, const HeaderPairs&, JS::MutableHandleObject, bool immutable=false,
+                  HeaderGuard guard = HeaderGuard::None);
 // Response: the object layout (response_object.cpp) and the interface
 // (response.cpp).
 bool CreateResponse(State&,const JS::CallArgs&,int32_t,const char*,const HeaderPairs&,const char*,JS::MutableHandleObject);

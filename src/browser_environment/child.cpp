@@ -21,6 +21,14 @@ Environment::Environment(JSContext* cx, JS::HandleObject page, Environment& pare
   // configured groups when they bind (HTML: one Context, one hardware profile).
   state_->groupSource = owner;
 }
+void Environment::SetSandbox(bool opaqueOrigin, bool blockScripts) {
+  if (!state_) return;
+  state_->sandboxedOrigin = opaqueOrigin;
+  state_->sandboxedScripts = blockScripts;
+}
+bool Environment::ScriptsBlocked() const {
+  return state_ && state_->sandboxedScripts;
+}
 // A later top-level document of the same traversable: a new Window over the
 // first document's Model. The buffered profile groups are plain data the
 // owners of the new realm read when they bind (State::InheritGroups).

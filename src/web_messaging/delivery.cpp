@@ -4,6 +4,9 @@
 #include "jsfriendapi.h"
 #include "js/Realm.h"
 #include "js/Wrapper.h"
+#include "runtime/message_trace.h"
+#include <cstdio>
+#include <cstdlib>
 
 namespace ruyijs::web_messaging {
 Endpoint::~Endpoint() = default;
@@ -35,6 +38,33 @@ bool Deliver(JSContext* cx, unsigned argc, JS::Value* vp) {
   }
   // Queue before dispatch: reentrant postMessage retains FIFO task order.
   if (!Queue(endpoint)) return false;
+  ruyijs::message_trace::Trace(cx, "port-deliver", record->remoteId, value);
+  // Inline full-body dump in this TU so header cache invalidation cannot hide it.
+  if (value.isString()) {
+    const char* path = std::getenv("RUYIJS_MESSAGE_TRACE");
+    if (path && *path) {
+      JSString* text = value.toString();
+      if (text && text->length() >= 1000) {
+        FILE* f = std::fopen(path, "ab");
+        if (f) {
+          if (JSLinearString* lin = JS_EnsureLinearString(cx, JS::RootedString(cx, text))) {
+            JS::AutoCheckCannotGC nogc;
+            std::fprintf(f, "{\"source\":\"port-full\",\"port\":%u,\"len\":%zu,\"full\":\"",
+                         record->remoteId, text->length());
+            for (size_t k = 0; k < text->length(); ++k) {
+              char ch;
+              if (lin->hasLatin1Chars()) ch = char(static_cast<unsigned char>(lin->latin1Chars(nogc)[k]));
+              else { char16_t w = lin->twoByteChars(nogc)[k]; ch = (w < 0x80) ? char(w) : '?'; }
+              if (ch == '\"' || ch == '\\') std::fputc('\\', f);
+              std::fputc(ch, f);
+            }
+            std::fprintf(f, "\"}\n");
+          }
+          std::fclose(f);
+        }
+      }
+    }
+  }
   return s.events.FireMessage(target, value, "", source, ports);
 }
 }
@@ -195,3 +225,5 @@ bool Realm::BridgePort(JSObject* object, uint32_t id) {
   return Queue(endpoint);
 }
 }
+
+// message trace body rebuild 1795599029

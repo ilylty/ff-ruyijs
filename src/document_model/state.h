@@ -4,6 +4,7 @@
 #include "runtime/cf_access_trace.h"
 #include "runtime/secure_slot.h"
 #include "document_model/realm.h"
+#include "web_trusted_types/realm.h"
 #include "document_model/model.h"
 #include "document_model/collections.h"
 #include <functional>
@@ -436,6 +437,8 @@ bool DocumentImport(JSContext*, unsigned, JS::Value*);
 bool ClearDocument(Wrapper&);
 bool NodeArgument(State&, JS::HandleValue, NodeKey*, bool nullable = false);
 bool String(JSContext*, JS::HandleValue, DomString*, bool null_empty = false);
+bool TrustedString(JSContext*, State&, JS::HandleValue, web_trusted_types::ValueKind,
+                   const char* sink, DomString*, bool null_empty = false);
 bool Value(JSContext*, DomStringView, JS::MutableHandleValue);
 bool Value(JSContext*, const std::optional<DomString>&, JS::MutableHandleValue);
 // A reflected URL content attribute of `key` (url_reflection.cpp).

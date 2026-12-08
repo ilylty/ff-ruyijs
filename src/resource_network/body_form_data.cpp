@@ -67,13 +67,19 @@ bool BodyFormDataValue(JSContext* cx,JS::HandleObject factories,const BodyRecord
                         const std::string& full,JS::MutableHandleValue out,const char** parseError) {
   *parseError=nullptr;JS::RootedObject form(cx);
   if (!web_platform::BodyFormData(cx,factories,&form)) return false;
-  if (MimeEssence(full)=="multipart/form-data") {
+  const std::string essence = MimeEssence(full);
+  if (essence == "multipart/form-data") {
     std::string boundary;
     if (!MultipartBoundary(full,&boundary)) {*parseError="formData requires a multipart boundary";return true;}
     std::vector<MultipartPart> parts;
     if (!ParseMultipart(body->bytes,boundary,&parts)) {*parseError="formData could not parse the multipart body";return true;}
     if (!AppendParts(cx,factories,form,parts)) return false;
-  } else if (!AppendUrlencoded(cx,form,body)) return false;
+  } else if (essence == "application/x-www-form-urlencoded") {
+    if (!AppendUrlencoded(cx,form,body)) return false;
+  } else {
+    *parseError = "Could not parse content as FormData.";
+    return true;
+  }
   out.setObject(*form);return true;
 }
 }

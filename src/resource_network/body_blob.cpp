@@ -45,7 +45,9 @@ bool BodyBlobValue(State& state,const BodyRecord* body,const std::string& full,J
 bool BodyBlobValue(JSContext* cx,JS::HandleObject factories,const BodyRecord* body,
                     const std::string& full,JS::MutableHandleValue out) {
   JS::RootedObject blob(cx);
-  if (!web_platform::BodyBlob(cx,factories,body->bytes,MimeEssence(full),&blob)) return false;
+  std::string normalized = Trim(full);
+  for (char& ch : normalized) if (ch >= 'A' && ch <= 'Z') ch = char(ch - 'A' + 'a');
+  if (!web_platform::BodyBlob(cx,factories,body->bytes,normalized,&blob)) return false;
   out.setObject(*blob);return true;
 }
 }

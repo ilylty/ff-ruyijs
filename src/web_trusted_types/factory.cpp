@@ -122,6 +122,35 @@ bool Slot(JSContext* cx, unsigned argc, JS::Value* vp) {
   args.rval().set(JS::GetReservedSlot(self, slots[slot]));
   return JS_WrapValue(cx, args.rval());
 }
+bool KnownEventAttribute(const std::u16string& attr) {
+  static const char16_t* const kEvents[] = {
+      u"onabort", u"onafterprint", u"onanimationcancel", u"onanimationend", u"onanimationiteration",
+      u"onanimationstart", u"onauxclick", u"onbeforeinput", u"onbeforematch", u"onbeforeprint",
+      u"onbeforetoggle", u"onbeforeunload", u"onblur", u"oncancel", u"oncanplay",
+      u"oncanplaythrough", u"onchange", u"onclick", u"onclose", u"oncontextlost", u"oncontextmenu",
+      u"oncontextrestored", u"oncopy", u"oncuechange", u"oncut", u"ondblclick", u"ondrag",
+      u"ondragend", u"ondragenter", u"ondragexit", u"ondragleave", u"ondragover", u"ondragstart",
+      u"ondrop", u"ondurationchange", u"onemptied", u"onended", u"onerror", u"onfocus",
+      u"onformdata", u"onfullscreenchange", u"onfullscreenerror", u"ongotpointercapture",
+      u"onhashchange", u"oninput", u"oninvalid", u"onkeydown", u"onkeypress", u"onkeyup",
+      u"onlanguagechange", u"onload", u"onloadeddata", u"onloadedmetadata", u"onloadstart",
+      u"onlostpointercapture", u"onmessage", u"onmessageerror", u"onmousedown", u"onmouseenter",
+      u"onmouseleave", u"onmousemove", u"onmouseout", u"onmouseover", u"onmouseup", u"onoffline",
+      u"ononline", u"onpagehide", u"onpagereveal", u"onpageshow", u"onpageswap", u"onpaste",
+      u"onpause", u"onplay", u"onplaying", u"onpointercancel", u"onpointerdown", u"onpointerenter",
+      u"onpointerleave", u"onpointermove", u"onpointerout", u"onpointerover", u"onpointerrawupdate",
+      u"onpointerup", u"onpopstate", u"onprogress", u"onratechange", u"onrejectionhandled",
+      u"onreset", u"onresize", u"onscroll", u"onscrollend", u"onsecuritypolicyviolation",
+      u"onseeked", u"onseeking", u"onselect", u"onselectionchange", u"onselectstart",
+      u"onslotchange", u"onstalled", u"onstorage", u"onsubmit", u"onsuspend", u"ontimeupdate",
+      u"ontoggle", u"ontouchcancel", u"ontouchend", u"ontouchmove", u"ontouchstart",
+      u"ontransitioncancel", u"ontransitionend", u"ontransitionrun", u"ontransitionstart",
+      u"onunhandledrejection", u"onunload", u"onvolumechange", u"onwaiting", u"onwebkitanimationend",
+      u"onwebkitanimationiteration", u"onwebkitanimationstart", u"onwebkittransitionend", u"onwheel"};
+  for (const char16_t* known : kEvents)
+    if (attr == known) return true;
+  return false;
+}
 bool AttributeType(JSContext* cx, unsigned argc, JS::Value* vp) {
   auto args = JS::CallArgsFromVp(argc, vp);
   JS::RootedObject self(cx);
@@ -138,7 +167,7 @@ bool AttributeType(JSContext* cx, unsigned argc, JS::Value* vp) {
   attribute = Lower(attribute);
   tag = Lower(tag);
   if ((attrNs.empty() || xlink) && (html || svg || mathml)) {
-    if (attrNs.empty() && attribute.size() > 2 && attribute.compare(0, 2, u"on") == 0) type = 1;
+    if (attrNs.empty() && KnownEventAttribute(attribute)) type = 1;
     else if (html && tag == u"iframe" && attrNs.empty() && attribute == u"srcdoc") type = 0;
     else if (html && tag == u"script" && attrNs.empty() && attribute == u"src") type = 2;
     else if (svg && tag == u"script" && attribute == u"href") type = 2;
@@ -174,6 +203,9 @@ bool Global(JSContext* cx, unsigned argc, JS::Value* vp) {
   args.rval().setObject(*state.factory);
   return JS_WrapValue(cx, args.rval());
 }
+}
+bool IsEventHandlerAttribute(const std::u16string& lower_attr) {
+  return KnownEventAttribute(lower_attr);
 }
 bool InstallFactory(State& state, JS::HandleObject globalTarget, const char* globalIface) {
   JSContext* cx = state.cx;

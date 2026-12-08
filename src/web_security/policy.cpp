@@ -109,7 +109,7 @@ bool LocationSource(const std::string& token, const UrlValue& self, Source* out)
       for (char c : port) if (c < '0' || c > '9') return false;
   }
   if (authority.empty()) return false;
-  if (authority[0] == '*' && (authority.size() < 3 || authority[1] != '.')) return false;
+  if (authority != "*" && authority[0] == '*' && (authority.size() < 3 || authority[1] != '.')) return false;
   for (size_t i = authority[0] == '*' ? 1 : 0; i < authority.size(); ++i) {
     const char c = authority[i];
     if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
@@ -125,8 +125,10 @@ bool LocationSource(const std::string& token, const UrlValue& self, Source* out)
   out->text = out->scheme + "://" + out->value + (port.empty() ? "" : ":" + port) + path;
   return true;
 }
-void ParseOne(std::string_view text, const UrlValue& self, std::vector<Policy>* out) {
+void ParseOne(std::string_view text, const UrlValue& self, std::vector<Policy>* out,
+              bool report_only, bool via_meta) {
   Policy policy;
+  policy.report_only = report_only;
   size_t start = 0;
   while (start <= text.size()) {
     size_t end = text.find(';', start);
@@ -144,7 +146,13 @@ void ParseOne(std::string_view text, const UrlValue& self, std::vector<Policy>* 
     DirectiveEntry entry;
     entry.name = Lower(tokens[0]);
     if (!KnownDirective(entry.name)) continue;
-    if (entry.name == "trusted-types") {
+    if (via_meta && (entry.name == "frame-ancestors" || entry.name == "report-uri" ||
+                     entry.name == "sandbox")) continue;
+    if (entry.name == "require-trusted-types-for") {
+      for (size_t i = 1; i < tokens.size(); ++i) {
+        if (Lower(tokens[i]) == "'script'") entry.require_trusted_types_script = true;
+      }
+    } else if (entry.name == "trusted-types") {
       bool none = false, expression = false;
       const auto valid = [](const std::string& token) {
         if (token.empty()) return false;
@@ -156,10 +164,11 @@ void ParseOne(std::string_view text, const UrlValue& self, std::vector<Policy>* 
       };
       for (size_t i = 1; i < tokens.size(); ++i) {
         const std::string& token = tokens[i];
-        if (token == "'allow-duplicates'") {
+        const std::string lower = Lower(token);
+        if (lower == "'allow-duplicates'") {
           entry.trusted_allow_duplicates = true;
           expression = true;
-        } else if (token == "'none'") {
+        } else if (lower == "'none'") {
           none = true;
         } else if (token == "*") {
           entry.trusted_wildcard = true;
@@ -181,7 +190,8 @@ void ParseOne(std::string_view text, const UrlValue& self, std::vector<Policy>* 
     if (duplicate) continue;
     entry.kind = Kind(entry.name);
     bool keywords_only_sample = true;
-    for (size_t i = 1; i < tokens.size() && entry.name != "trusted-types"; ++i) {
+    const bool special_tt = entry.name == "trusted-types" || entry.name == "require-trusted-types-for";
+    for (size_t i = 1; i < tokens.size() && !special_tt; ++i) {
       Source source;
       const std::string lower = Lower(tokens[i]);
       if (lower == "'self'") {
@@ -200,7 +210,7 @@ void ParseOne(std::string_view text, const UrlValue& self, std::vector<Policy>* 
         keywords_only_sample = false;
       entry.sources.push_back(std::move(source));
     }
-    if (entry.name != "trusted-types" &&
+    if (!special_tt &&
         (entry.sources.empty() || keywords_only_sample)) {  // An empty source list is 'none'.
       Source none;
       none.kind = Source::Kind::Keyword;
@@ -213,7 +223,9 @@ void ParseOne(std::string_view text, const UrlValue& self, std::vector<Policy>* 
   for (const auto& directive : policy.directives) {
     if (!policy.serialized.empty()) policy.serialized += "; ";
     policy.serialized += directive.name;
-    if (directive.name == "trusted-types") {
+    if (directive.name == "require-trusted-types-for") {
+      if (directive.require_trusted_types_script) policy.serialized += " 'script'";
+    } else if (directive.name == "trusted-types") {
       if (directive.trusted_none) policy.serialized += " 'none'";
       for (const auto& name : directive.trusted_names) policy.serialized += " " + name;
       if (directive.trusted_wildcard) policy.serialized += " *";
@@ -226,13 +238,14 @@ void ParseOne(std::string_view text, const UrlValue& self, std::vector<Policy>* 
 }
 }  // namespace
 
-void ParsePolicies(std::string_view text, const std::string& self, std::vector<Policy>* out) {
+void ParsePolicies(std::string_view text, const std::string& self, std::vector<Policy>* out,
+                   bool report_only, bool via_meta) {
   const UrlValue base(self);
   size_t start = 0;
   while (start <= text.size()) {
     size_t end = text.find(',', start);
     if (end == std::string_view::npos) end = text.size();
-    ParseOne(text.substr(start, end - start), base, out);
+    ParseOne(text.substr(start, end - start), base, out, report_only, via_meta);
     start = end + 1;
   }
 }

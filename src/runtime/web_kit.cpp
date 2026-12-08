@@ -13,6 +13,7 @@
 #include "js/PropertyDescriptor.h"
 #include "js/String.h"
 #include "js/Symbol.h"
+#include "js/Wrapper.h"
 #include <string>
 
 namespace ruyijs {
@@ -59,16 +60,18 @@ int32_t WebKit::Slot(const JS::CallArgs& args) {
 }
 bool WebKit::Check(JSContext* cx, JS::HandleValue self, const JSClass* clasp,
                    JS::MutableHandleObject out, const char* message) {
-  if (!self.isObject() || JS::GetClass(&self.toObject()) != clasp) return Fail(cx, message);
-  out.set(&self.toObject());
+  JSObject* object = self.isObject() ? js::CheckedUnwrapStatic(&self.toObject()) : nullptr;
+  if (!object || JS::GetClass(object) != clasp) return Fail(cx, message);
+  out.set(object);
   return true;
 }
 bool WebKit::CheckBrand(JSContext* cx, const JS::CallArgs& args, const JSClass* clasp,
                         JS::MutableHandleObject out, const char* iface) {
   JS::HandleValue self = args.thisv();
-  if (!self.isObject() || JS::GetClass(&self.toObject()) != clasp)
+  JSObject* object = self.isObject() ? js::CheckedUnwrapStatic(&self.toObject()) : nullptr;
+  if (!object || JS::GetClass(object) != clasp)
     return FailBrand(cx, args, iface);
-  out.set(&self.toObject());
+  out.set(object);
   return true;
 }
 JSObject* WebKit::Function(JSNative native, const char* name, unsigned length,

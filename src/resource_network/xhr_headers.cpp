@@ -1,19 +1,25 @@
 #include "resource_network/xhr.h"
+#include "domain/resource_network/cors.h"
+#include "domain/resource_network/header_rules.h"
 #include <map>
 namespace ruyijs::resource_network {
 namespace {
+namespace domain = ruyijs::domain::resource_network;
 std::string Lower(std::string value) {
   for (char& c : value) if (c >= 'A' && c <= 'Z') c += 'a'-'A';
   return value;
 }
 std::map<std::string, std::string> ResponseHeaders(const XhrRecord& r) {
+  HeaderPairs visible;
+  const bool credentials = !r.state.anonymous && r.state.credentials;
+  if (FilterResponseHeaders(r.response.headers, r.response.crossOrigin, "cors", credentials, &visible).code != ErrorCode::None)
+    return {};
   std::map<std::string, std::string> headers;
-  for (const auto& [key, value] : r.response.headers) {
-    if(Lower(key)=="set-cookie"||Lower(key)=="set-cookie2")continue;
+  for (const auto& [key, value] : visible) {
+    if (Lower(key) == "set-cookie" || Lower(key) == "set-cookie2") continue;
     auto [it, inserted] = headers.emplace(Lower(key), value);
     if (!inserted) it->second += ", " + value;
   }
-  if (!headers.count("content-length")) headers.emplace("content-length", std::to_string(r.response.body.size()));
   return headers;
 }
 }
@@ -35,8 +41,12 @@ bool XhrHeader(JSContext* cx, unsigned argc, JS::Value* vp) {
   if (op == XOverride) { r->mime = std::move(key); return true; }
   if (op == XSetHeader) {
     if (!Convert(cx, args[1], &value)) return false;
+    const auto trimmed = domain::trim_header_value(value);
+    if (!domain::valid_header_name(key) || !domain::valid_header_value(trimmed))
+      return XhrException(*r->owner, "SyntaxError");
+    if (domain::forbidden_request_header(key, trimmed)) return true;
     if (r->requestHeaders.size() >= Limits::header_fields) return Error(cx, "Too many XHR headers", true);
-    r->requestHeaders.emplace_back(std::move(key), std::move(value));
+    r->requestHeaders.emplace_back(std::move(key), std::string(trimmed));
     // ruyitrace reports one `setRequestHeader` record per accepted header, so it
     // belongs here rather than in the open/send/abort native.
     cf_log::transport_record(

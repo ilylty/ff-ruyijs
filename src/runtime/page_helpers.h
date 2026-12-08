@@ -3,13 +3,15 @@
 #include "js/RootingAPI.h"
 #include "js/ValueArray.h"
 #include "js/Proxy.h"
+#include "js/friend/WindowProxy.h"
 
 namespace ruyijs {
 // The page global is exposed to script through a real Proxy (WindowProxy).
 // Native DOM/WebIDL brand checks compare `this` with the stored bare global,
-// so unwrap the page Proxy before that comparison.
+// so unwrap only an actual WindowProxy (never arbitrary script Proxies or
+// cross-origin WindowProxy views) before that comparison.
 inline JSObject* UnwrapPageProxy(JSObject* object) {
-  if (object && js::IsProxy(object)) {
+  if (object && js::IsWindowProxy(object)) {
     const JS::Value& priv = js::GetProxyPrivate(object);
     if (priv.isObject()) return &priv.toObject();
   }
@@ -28,6 +30,7 @@ class PageHelpers final {
   bool Object(const char* iface, JS::HandleObject target);
   bool Accessor(const char* iface, JS::HandleObject target, const char* name);
   bool Constructor(const char* iface, JS::HandleObject function);
+  bool InstallBridge() { return Ensure(); }
  private:
   JSContext* cx_;
   JS::PersistentRootedObject page_, helpers_;

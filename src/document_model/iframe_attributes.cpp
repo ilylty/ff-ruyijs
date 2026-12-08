@@ -36,7 +36,13 @@ bool FrameSet(JSContext* cx, const JS::CallArgs& args, const char16_t* name,
   if (std::strcmp(node.interface_name, "HTMLIFrameElement"))
     return TypeError(cx, "HTMLIFrameElement member called on an incompatible receiver");
   DomString text;
-  if (!String(cx, args.get(0), &text)) return false;
+  if (!url_attribute) {
+    if (!TrustedString(cx, state, args.get(0), web_trusted_types::ValueKind::HTML,
+                       "HTMLIFrameElement srcdoc", &text))
+      return false;
+  } else if (!String(cx, args.get(0), &text)) {
+    return false;
+  }
   if (url_attribute && text.empty())
     return state.Check(state.model.RemoveAttribute(entry->key, name));
   return state.Check(state.model.SetAttribute(entry->key, name, text));

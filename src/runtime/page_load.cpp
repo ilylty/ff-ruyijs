@@ -193,7 +193,7 @@ bool PageLoad::LoadFrame(BrowsingContext& target, const std::string& url,
   uint32_t executed = 0;
   resource_network::HeaderPairs headers;
   if (!contentType.empty()) headers.emplace_back("Content-Type", contentType);
-  resource_network::HttpOptions options;options.initiator="iframe";
+  resource_network::HttpOptions options;options.initiator="iframe";options.navigation=true;
   options.source=source.source;options.site=source.site;
   // The frame document's own navigation start and response instants, on the
   // Context's clock, as the top-level navigation records them
@@ -230,7 +230,8 @@ bool PageLoad::LoadFrame(BrowsingContext& target, const std::string& url,
     for (const auto& field : http.headers) {
       std::string key = field.first;
       for (auto& c : key) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
-      if (key == "content-security-policy") target.security->AddPolicy(field.second);
+      if (key == "content-security-policy") target.security->AddPolicy(field.second, false);
+      else if (key == "content-security-policy-report-only") target.security->AddPolicy(field.second, true);
     }
   }
   if (target.trusted) target.trusted->ResetCreatedNames();

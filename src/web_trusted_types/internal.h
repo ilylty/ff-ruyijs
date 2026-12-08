@@ -51,6 +51,8 @@ bool InstallPolicy(State& state);
 JSObject* NewPolicy(State& state, JS::HandleString name, JS::HandleValue html,
                     JS::HandleValue script, JS::HandleValue url);
 bool InstallFactory(State& state, JS::HandleObject globalTarget, const char* globalIface);
+// USVString: lone surrogates become U+FFFD (implemented in policy.cpp).
+JSString* WellFormed(JSContext* cx, JS::HandleString text);
 // Moves `constructor` after the members, matching Firefox's own-key order.
 bool FinishPrototype(State& state, WebFace& face);
 }

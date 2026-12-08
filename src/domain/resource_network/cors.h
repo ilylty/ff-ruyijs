@@ -73,6 +73,45 @@ inline bool cors_safelisted_request_header(std::string_view name, std::string_vi
   if (lower == "range") return cors_simple_range(value);
   return false;
 }
+inline bool no_cors_safelisted_request_header_name(std::string_view name) {
+  const std::string lower = lower_header_name(name);
+  return lower == "accept" || lower == "accept-language" || lower == "content-language" ||
+         lower == "content-type";
+}
+inline bool no_cors_safelisted_request_header(std::string_view name, std::string_view value) {
+  return no_cors_safelisted_request_header_name(name) && cors_safelisted_request_header(name, value);
+}
+inline bool forbidden_request_header_name(std::string_view name) {
+  const std::string lower = lower_header_name(name);
+  if (lower.rfind("proxy-", 0) == 0 || lower.rfind("sec-", 0) == 0) return true;
+  static const char* const kForbidden[] = {
+      "accept-charset", "accept-encoding", "access-control-request-headers",
+      "access-control-request-method", "connection", "content-length", "cookie", "cookie2",
+      "date", "dnt", "expect", "host", "keep-alive", "origin", "referer", "set-cookie",
+      "te", "trailer", "transfer-encoding", "upgrade", "via"};
+  for (const char* item : kForbidden)
+    if (lower == item) return true;
+  return false;
+}
+inline bool forbidden_request_header(std::string_view name, std::string_view value) {
+  if (forbidden_request_header_name(name)) return true;
+  const std::string lower = lower_header_name(name);
+  if (lower == "x-http-method" || lower == "x-http-method-override" || lower == "x-method-override") {
+    std::string_view rest = value;
+    while (!rest.empty()) {
+      const auto comma = rest.find(',');
+      std::string token = lower_header_name(trim_header_value(rest.substr(0, comma)));
+      if (token == "connect" || token == "trace" || token == "track") return true;
+      if (comma == std::string_view::npos) break;
+      rest.remove_prefix(comma + 1);
+    }
+  }
+  return false;
+}
+inline bool forbidden_response_header_name(std::string_view name) {
+  const std::string lower = lower_header_name(name);
+  return lower == "set-cookie" || lower == "set-cookie2";
+}
 // Sorted, lower-cased, unique names that need a preflight (Fetch "CORS-unsafe
 // request-header names"); Access-Control-Request-Headers joins them with ",".
 inline std::vector<std::string> cors_unsafe_request_header_names(const CorsFields& headers) {
@@ -96,6 +135,17 @@ inline const std::string* cors_field(const CorsFields& headers, std::string_view
     if (lower_header_name(field.first) == name) return &field.second;
   return nullptr;
 }
+inline std::string cors_combined_field(const CorsFields& headers, std::string_view name, bool* found) {
+  *found = false;
+  std::string combined;
+  for (const auto& field : headers) {
+    if (lower_header_name(field.first) != name) continue;
+    if (*found) combined += ", ";
+    combined += field.second;
+    *found = true;
+  }
+  return combined;
+}
 // Fetch "CORS check": one Access-Control-Allow-Origin naming the request's
 // origin, or "*" without credentials; credentials need ACAC exactly "true".
 inline bool cors_check(const CorsFields& response, std::string_view origin, bool credentials) {
@@ -109,8 +159,9 @@ inline bool cors_check(const CorsFields& response, std::string_view origin, bool
   const std::string_view value = trim_header_value(*allow);
   if (!credentials) return value == "*" || value == origin;
   if (value != origin) return false;
-  const std::string* allowCredentials = cors_field(response, "access-control-allow-credentials");
-  return allowCredentials && trim_header_value(*allowCredentials) == "true";
+  bool hasCredentials = false;
+  const std::string allowCredentials = cors_combined_field(response, "access-control-allow-credentials", &hasCredentials);
+  return hasCredentials && trim_header_value(allowCredentials) == "true";
 }
 inline std::vector<std::string> cors_tokens(const std::string* value) {
   std::vector<std::string> tokens;
@@ -138,11 +189,14 @@ inline bool cors_preflight_grant(int status, const CorsFields& response, std::st
                                  bool credentials, CorsPreflightGrant* grant) {
   if (status < 200 || status > 299 || !cors_check(response, origin, credentials)) return false;
   *grant = {};
-  for (auto& method : cors_tokens(cors_field(response, "access-control-allow-methods"))) {
+  bool hasMethods = false, hasHeaders = false;
+  const std::string methodsVal = cors_combined_field(response, "access-control-allow-methods", &hasMethods);
+  for (auto& method : cors_tokens(hasMethods ? &methodsVal : nullptr)) {
     if (method == "*" && !credentials) grant->anyMethod = true;
     else grant->methods.push_back(std::move(method));
   }
-  for (auto& name : cors_tokens(cors_field(response, "access-control-allow-headers"))) {
+  const std::string headersVal = cors_combined_field(response, "access-control-allow-headers", &hasHeaders);
+  for (auto& name : cors_tokens(hasHeaders ? &headersVal : nullptr)) {
     if (name == "*" && !credentials) grant->anyHeader = true;
     else grant->headers.push_back(lower_header_name(name));
   }

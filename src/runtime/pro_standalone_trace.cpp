@@ -1,35 +1,26 @@
+// no-trace build: the Pro standalone trace engine hooks live in
+// js/src/vm/StandaloneTracePro.cpp, which this branch removes together with the
+// rest of the trace commit. The host-side adapter keeps its public shape so
+// every call site still compiles, and every entry point is a no-op.
 #include "runtime/pro_standalone_trace.h"
 
 namespace ruyijs {
 
-ProStandaloneTraceGuard::ProStandaloneTraceGuard() { RuyijsProStart(); }
-ProStandaloneTraceGuard::~ProStandaloneTraceGuard() { RuyijsProStop(); }
+ProStandaloneTraceGuard::ProStandaloneTraceGuard() {}
+ProStandaloneTraceGuard::~ProStandaloneTraceGuard() {}
 
 namespace pro_trace {
 
-bool Configure(int argc, char** argv) { return RuyijsProConfigure(argc, argv); }
+bool Configure(int, char**) { return true; }
 
-bool Configure(const std::vector<std::string>& arguments) {
-  std::vector<char*> pointers;
-  std::vector<std::string> storage = arguments;
-  storage.insert(storage.begin(), "js.exe");
-  for (std::string& text : storage) pointers.push_back(text.data());
-  pointers.push_back(nullptr);
-  return RuyijsProConfigure(static_cast<int>(storage.size()), pointers.data());
-}
+bool Configure(const std::vector<std::string>&) { return true; }
 
-void Start() { RuyijsProStart(); }
-void Stop() { RuyijsProStop(); }
-void EmitPageEvents(const std::string& url) { RuyijsProEmitPageEvents(url.c_str()); }
+void Start() {}
+void Stop() {}
+void EmitPageEvents(const std::string&) {}
 
-void Registry(const char* kind, const char* iface, const char* member,
-              const char* valueText, const char* valueObjText,
-              const char* returnText, const char* returnObjText,
-              const char* thisText, const char* argsText,
-              const char* postArgsText) {
-  RuyijsProRegistry(kind, iface, member, valueText, valueObjText, returnText,
-                    returnObjText, thisText, argsText, postArgsText);
-}
+void Registry(const char*, const char*, const char*, const char*, const char*,
+              const char*, const char*, const char*, const char*, const char*) {}
 
 }
 

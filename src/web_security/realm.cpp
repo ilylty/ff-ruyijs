@@ -10,6 +10,7 @@
 #include "js/CharacterEncoding.h"
 #include "js/Realm.h"
 #include "js/String.h"
+#include <string_view>
 
 namespace ruyijs::web_security {
 namespace {
@@ -51,10 +52,13 @@ bool HandlerPort(void* context, JS::HandleObject element, JS::HandleString sourc
 bool CheckAndReport(State& state, const ScriptRequest& request, JS::HandleObject element,
                     JS::HandleString source, bool* allowed) {
   const auto violations = Check(state.policies, request, state.DocumentUrl());
-  *allowed = violations.empty();
+  bool blocked_any = false;
   const std::string blocked = request.eval ? "eval" : request.inline_code ? "inline" : request.url;
-  for (const auto& violation : violations)
+  for (const auto& violation : violations) {
+    if (!violation.report_only) blocked_any = true;
     if (!ReportViolation(state, element, violation, blocked, source)) return false;
+  }
+  *allowed = !blocked_any;
   return true;
 }
 }  // namespace
@@ -96,18 +100,88 @@ void Realm::AddPolicy(const std::u16string& text) {
   State& state = *state_;
   JS::RootedString value(state.cx, JS_NewUCStringCopyN(state.cx, text.data(), text.size()));
   if (!value) { JS_ClearPendingException(state.cx); return; }
-  AddPolicy(Utf8(state.cx, value));
+  AddPolicy(Utf8(state.cx, value), false, true);
 }
-void Realm::AddPolicy(const std::string& text) {
+void Realm::AddPolicy(const std::string& text, bool report_only, bool via_meta) {
   // Leading/trailing HTML whitespace only; an empty value adds nothing
   // (donor CSP_ApplyMetaCSPToDoc). Meta CSP is never report-only.
-  ParsePolicies(text, state_->DocumentUrl(), &state_->policies);
+  ParsePolicies(text, state_->DocumentUrl(), &state_->policies, report_only && !via_meta, via_meta);
 }
 void Realm::InheritFrom(const Realm& creator) { state_->policies = creator.state_->policies; }
 void Realm::Reset() { state_->policies.clear(); ++state_->generation; }
-bool Realm::Enforcing() const { return !state_->policies.empty(); }
+bool Realm::Enforcing() const {
+  for (const auto& policy : state_->policies)
+    if (!policy.report_only) return true;
+  return false;
+}
 bool Realm::AllowsPolicyName(const std::string& name, bool created) const {
   return web_security::AllowsPolicyName(state_->policies, name, created);
+}
+Realm::TrustedTypesState Realm::RequireTrustedTypesForScript() const {
+  const auto violations = CheckTrustedTypesScript(state_->policies);
+  if (violations.empty()) return TrustedTypesState::None;
+  for (const auto& v : violations)
+    if (!v.report_only) return TrustedTypesState::Enforce;
+  return TrustedTypesState::ReportOnly;
+}
+bool Realm::ReportTrustedTypesSinkViolation(const char* sink, JS::HandleString source,
+                                            bool* blocked) {
+  *blocked = false;
+  State& state = *state_;
+  const auto violations = CheckTrustedTypesScript(state.policies);
+  if (violations.empty()) return true;
+  JSContext* cx = state.cx;
+  // Format sample as "<sink>|<truncated source>", stripping the Function
+  // anonymous prefix (donor TrustedTypeUtils.cpp::ReportSinkTypeMismatchViolations).
+  std::u16string sample;
+  if (sink) {
+    for (const char* p = sink; *p; ++p) sample.push_back(char16_t(static_cast<unsigned char>(*p)));
+  }
+  sample.push_back(u'|');
+  if (source) {
+    const size_t length = JS_GetStringLength(source);
+    size_t start = 0;
+    if (sink && std::string_view(sink) == "Function") {
+      static const char16_t* const kPrefixes[] = {
+          u"function anonymous", u"async function anonymous",
+          u"function* anonymous", u"async function* anonymous"};
+      for (const char16_t* prefix : kPrefixes) {
+        size_t plen = std::char_traits<char16_t>::length(prefix);
+        if (length >= plen) {
+          bool match = true;
+          for (size_t i = 0; i < plen; ++i) {
+            char16_t ch = 0;
+            if (!JS_GetStringCharAt(cx, source, i, &ch)) return false;
+            if (ch != prefix[i]) { match = false; break; }
+          }
+          if (match) { start = plen; break; }
+        }
+      }
+    }
+    const size_t remaining = length > start ? length - start : 0;
+    size_t count = remaining < 40 ? remaining : 40;
+    if (remaining > count) {
+      char16_t next = 0;
+      if (!JS_GetStringCharAt(cx, source, start + count, &next)) return false;
+      if (next >= 0xdc00 && next <= 0xdfff) ++count;
+    }
+    for (size_t i = 0; i < count; ++i) {
+      char16_t ch = 0;
+      if (!JS_GetStringCharAt(cx, source, start + i, &ch)) return false;
+      sample.push_back(ch);
+    }
+  }
+  JS::RootedString sampleStr(cx, JS_NewUCStringCopyN(cx, sample.data(), sample.size()));
+  if (!sampleStr) return false;
+  JS::RootedObject none(cx);
+  bool blocked_any = false;
+  for (auto violation : violations) {
+    violation.report_sample = true;
+    if (!violation.report_only) blocked_any = true;
+    if (!ReportViolation(state, none, violation, "trusted-types-sink", sampleStr)) return false;
+  }
+  *blocked = blocked_any;
+  return true;
 }
 void Realm::BeginParse() { state_->holding = true; }
 bool Realm::EndParse() { return FlushHeldReports(*state_); }
@@ -151,10 +225,10 @@ bool Realm::AllowEval(JS::HandleString source, bool* allowed) {
   *allowed = true;
   State& state = *state_;
   if (state.policies.empty()) return true;
+  JS::RootedObject none(state.cx);
   ScriptRequest request;
   request.directive = Directive::Script;
   request.eval = true;
-  JS::RootedObject none(state.cx);
   return CheckAndReport(state, request, none, source, allowed);
 }
 }  // namespace ruyijs::web_security

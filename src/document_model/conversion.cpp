@@ -33,6 +33,23 @@ bool String(JSContext* cx, JS::HandleValue value, DomString* result, bool null_e
   result->assign(chars.twoByteChars(), chars.length());
   return true;
 }
+bool TrustedString(JSContext* cx, State& state, JS::HandleValue value,
+                   web_trusted_types::ValueKind kind, const char* sink,
+                   DomString* result, bool null_empty) {
+  if (!web_trusted_types::RequiresTrustedTypes(cx, state.page)) {
+    return String(cx, value, result, null_empty);
+  }
+  JS::RootedString text(cx);
+  if (!web_trusted_types::GetCompliantString(cx, value, kind, sink, state.page,
+                                             null_empty, &text))
+    return false;
+  if (JS_GetStringLength(text) > 16 * 1024 * 1024)
+    return RangeError(cx, "DOMString exceeds product limit");
+  JS::AutoStableStringChars chars(cx);
+  if (!chars.initTwoByte(cx, text)) return false;
+  result->assign(chars.twoByteChars(), chars.length());
+  return true;
+}
 bool Value(JSContext* cx, DomStringView text, JS::MutableHandleValue result) {
   JSString* value = JS_NewUCStringCopyN(cx, text.data(), text.size());
   if (!value) return false;

@@ -3,6 +3,7 @@
 #include "web_workers/bootstrap.h"
 #include "web_workers/error_event.h"
 #include "web_workers/options.h"
+#include "web_trusted_types/realm.h"
 #include "document_model/exception.h"
 #include "runtime/native_constructor_trace.h"
 #include "runtime/runtime.h"
@@ -110,9 +111,16 @@ bool WorkerConstructor(JSContext* cx, unsigned argc, JS::Value* vp) {
   if (!state->task) return WebKit::Fail(cx, "Worker task port is not installed");
   JS::RootedObject proto(cx);
   if (!state->kit.ConstructProto(args, state->worker.prototype, &proto)) return false;
+  JS::RootedString urlStr(cx);
+  JS::RootedObject noTarget(cx);
+  if (!web_trusted_types::GetCompliantString(
+          cx, args[0], web_trusted_types::ValueKind::ScriptURL, "Worker constructor",
+          noTarget, false, &urlStr))
+    return false;
+  JS::RootedValue urlVal(cx, JS::StringValue(urlStr));
   std::string url;
   std::u16string name;
-  if (!UrlText(cx, args[0], &url) || !ReadWorkerName(cx, args.get(1), &name)) return false;
+  if (!UrlText(cx, urlVal, &url) || !ReadWorkerName(cx, args.get(1), &name)) return false;
   // A Blob URL carries its script in the startup frame; any other same-origin
   // URL is fetched by the Worker's own network owner (Child::EvaluateStartup),
   // so the creating document never waits for it.

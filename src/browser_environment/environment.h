@@ -199,6 +199,9 @@ class Environment final {
   // it loads again; the top-level Navigate/CommitNavigation stay the paths
   // that also write the profile model and the session history.
   bool SetFrameLocation(const std::string& url);
+  // Applies HTML iframe `sandbox` flags (opaque origin / script blocking).
+  void SetSandbox(bool opaqueOrigin, bool blockScripts);
+  bool ScriptsBlocked() const;
   // Commits the document's agent cluster (window.originAgentCluster) after its
   // URL committed: `header` is its Origin-Agent-Cluster response field ("" when
   // absent), honoured only in a secure context.

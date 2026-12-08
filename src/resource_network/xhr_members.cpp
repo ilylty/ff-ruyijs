@@ -23,7 +23,28 @@ bool XhrGet(JSContext* cx, unsigned argc, JS::Value* vp) {
     case XMozAnon: args.rval().setBoolean(r->state.anonymous); return true;
     case XMozSystem: args.rval().setBoolean(false); return true;
     case XStatus: args.rval().setInt32(r->response.status); return true;
-    case XStatusText: return Value(cx, r->response.status ? "OK" : "", args.rval());
+    case XStatusText: {
+      if (!r->response.status) return Value(cx, "", args.rval());
+      if (!r->response.statusText.empty()) return Value(cx, r->response.statusText, args.rval());
+      const char* phrase = "";
+      switch (r->response.status) {
+        case 200: phrase = "OK"; break;
+        case 201: phrase = "Created"; break;
+        case 204: phrase = "No Content"; break;
+        case 301: phrase = "Moved Permanently"; break;
+        case 302: phrase = "Found"; break;
+        case 304: phrase = "Not Modified"; break;
+        case 400: phrase = "Bad Request"; break;
+        case 401: phrase = "Unauthorized"; break;
+        case 403: phrase = "Forbidden"; break;
+        case 404: phrase = "Not Found"; break;
+        case 500: phrase = "Internal Server Error"; break;
+        case 502: phrase = "Bad Gateway"; break;
+        case 503: phrase = "Service Unavailable"; break;
+        default: phrase = ""; break;
+      }
+      return Value(cx, phrase, args.rval());
+    }
     case XResponseURL: {
       JS::RootedString text(cx, DecodeBodyText(cx, r->response.finalURL));
       if (!text) return false;
@@ -47,15 +68,23 @@ bool XhrSet(JSContext* cx, unsigned argc, JS::Value* vp) {
   r->owner->Observe("XMLHttpRequest", XhrMemberName(member), int(ApiAccess::Write));
   JS::RootedValue input(cx, args.get(0));
   if (member == XTimeout) {
-    r->state.timeout = input.isNumber() ? JS::ToUint32(input.toNumber()) : 0;
+    if (!r->owner->workerScope && !r->state.asynchronous)
+      return XhrException(*r->owner, "InvalidAccessError");
+    uint32_t ms = 0;
+    if (!JS::ToUint32(cx, input, &ms)) return false;
+    r->state.timeout = ms;
   } else if (member == XCredentials) {
     if (r->state.ready > 1 || r->state.pending || r->state.anonymous)
       return XhrException(*r->owner, "InvalidStateError");
+    if (!r->owner->workerScope && !r->state.asynchronous)
+      return XhrException(*r->owner, "InvalidAccessError");
     r->state.credentials = JS::ToBoolean(input);
   } else {
     if (r->state.ready >= 3) return XhrException(*r->owner, "InvalidStateError");
+    if (!r->owner->workerScope && !r->state.asynchronous)
+      return XhrException(*r->owner, "InvalidAccessError");
     std::string type;
-    if (!input.isSymbol() && !EncodeBodyText(cx, input, &type)) return false;
+    if (!EncodeBodyText(cx, input, &type)) return false;
     if (type.empty() || type == "text" || type == "json" || type == "document" ||
         type == "arraybuffer" || type == "blob") r->responseType = std::move(type);
   }
