@@ -66,6 +66,25 @@ bool IframesIn(State& state, NodeKey scope, std::vector<NodeKey>* result) {
   }
   return true;
 }
+// True when |key| sits in the document tree rather than inside a shadow root.
+// window.length counts child browsing contexts of the document tree, so the
+// Turnstile widget's iframe (created in a closed shadow root) must not count
+// even though the frame context itself is created and loaded normally.
+bool InDocumentTree(State& state, NodeKey key) {
+  NodeKey cursor = key;
+  for (int depth = 0; depth < 4096; ++depth) {
+    NodeSnapshot node;
+    Status status = state.model.Inspect(cursor, &node);
+    if (status.code != ErrorCode::None) return true;
+    // A ShadowRoot is a DocumentFragment carrying shadow_host: that is the
+    // only marker the model has, and it is exactly the boundary this walk needs.
+    if (node.kind == NodeKind::DocumentFragment && node.shadow_host.node != 0)
+      return false;
+    if (node.parent.node == 0) return true;
+    cursor = node.parent;
+  }
+  return true;
+}
 // The Document Model's structural-change notice for this realm. The runtime
 // port assembles exactly one child browsing context per connected iframe of the
 // main document, at the change that connected it, and retires the context of an
@@ -207,14 +226,26 @@ size_t Realm::IframeCount() {
   std::vector<NodeKey> keys;
   State& state = *state_;
   if (!IframesIn(state, state.main, &keys)) return 0;
-  return keys.size();
+  size_t count = 0;
+  for (NodeKey key : keys) {
+    if (InDocumentTree(state, key)) ++count;
+  }
+  return count;
 }
 bool Realm::FrameWindowAt(size_t index, JS::MutableHandleValue result) {
   result.setUndefined();
   State& state = *state_;
   std::vector<NodeKey> keys;
-  if (!IframesIn(state, state.main, &keys) || index >= keys.size()) return true;
-  FrameLink* link = FindFrame(state, keys[index]);
+  if (!IframesIn(state, state.main, &keys)) return true;
+  // The same document-tree filter IframeCount applies, so index N of
+  // window.frames always names the Nth iframe window.length counted.
+  std::vector<NodeKey> visible;
+  visible.reserve(keys.size());
+  for (NodeKey key : keys) {
+    if (InDocumentTree(state, key)) visible.push_back(key);
+  }
+  if (index >= visible.size()) return true;
+  FrameLink* link = FindFrame(state, visible[index]);
   if (!link || !link->window) return true;
   JS::RootedObject window(state.cx, link->window);
   return browser_environment::Environment::WindowView(state.cx, window, result);
