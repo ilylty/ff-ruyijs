@@ -19,15 +19,38 @@
 namespace ruyijs::document_model {
 namespace {
 enum Field { Src, CurrentSrc, Preload, Autoplay, Loop, Controls, Muted,
-             DefaultMuted, Volume, CurrentTime, Paused, Ended, ReadyState, NetworkState };
+             DefaultMuted, Volume, CurrentTime, Paused, Ended, ReadyState, NetworkState,
+             Seeking, Duration, PlaybackRate, DefaultPlaybackRate,
+             Buffered, Seekable, Played, Error, CrossOrigin, SrcObject,
+             AudioTracks, VideoTracks,
+             VideoWidth, VideoHeight, Poster, PlaysInline };
 struct Spec { const char* name; const char16_t* attr; int kind; };
+// kind: 0 string attribute, 1 resolved src, 2 boolean attribute, 3 volume,
+// 4 currentTime, 5 paused, 6 ended, 7 readyState, 8 networkState,
+// 9 seeking, 10 duration, 11 playbackRate, 12 defaultPlaybackRate,
+// 13 buffered, 14 seekable, 15 played, 16 error, 17 crossOrigin, 18 srcObject,
+// 19 audioTracks, 20 videoTracks, 21 videoWidth, 22 videoHeight, 23 poster,
+// 24 playsInline.
 constexpr Spec kFields[] = {
   {"src",u"src",0},{"currentSrc",u"src",1},{"preload",u"preload",0},
   {"autoplay",u"autoplay",2},{"loop",u"loop",2},{"controls",u"controls",2},
   {"muted",u"muted",2},{"defaultMuted",u"defaultmuted",2},
   {"volume",nullptr,3},{"currentTime",nullptr,4},{"paused",nullptr,5},
-  {"ended",nullptr,6},{"readyState",nullptr,7},{"networkState",nullptr,8}
+  {"ended",nullptr,6},{"readyState",nullptr,7},{"networkState",nullptr,8},
+  {"seeking",nullptr,9},{"duration",nullptr,10},{"playbackRate",nullptr,11},
+  {"defaultPlaybackRate",nullptr,12},{"buffered",nullptr,13},{"seekable",nullptr,14},
+  {"played",nullptr,15},{"error",nullptr,16},{"crossOrigin",u"crossorigin",17},
+  {"srcObject",nullptr,18},{"audioTracks",nullptr,19},{"videoTracks",nullptr,20},
+  {"videoWidth",nullptr,21},{"videoHeight",nullptr,22},{"poster",u"poster",23},
+  {"playsInline",u"playsinline",24}
 };
+// The interface each field belongs to: the last three are HTMLVideoElement's own,
+// everything else is on HTMLMediaElement.
+constexpr const char* kInterfaceOf(std::size_t index) {
+  const int kind = kFields[index].kind;
+  return (kind == 21 || kind == 22 || kind == 23 || kind == 24)
+      ? "HTMLVideoElement" : "HTMLMediaElement";
+}
 bool Resolved(JSContext* cx, State& state, DomStringView raw, JS::MutableHandleValue out) {
   JS::RootedValue base(cx), source(cx);
   if (!state.environment.URL(&base) || !Value(cx, raw, &source)) return false;
@@ -38,10 +61,22 @@ bool Resolved(JSContext* cx, State& state, DomStringView raw, JS::MutableHandleV
   JS::RootedString text(cx, JS_NewStringCopyUTF8N(cx, JS::UTF8Chars(result.data(), result.size())));
   if (!text) return false; out.setString(text); return true;
 }
+// An empty time range, created in the element's realm: a media element with no
+// resource has nothing buffered, nothing seekable and nothing played.
+bool EmptyRanges(JSContext* cx, State& state, JS::MutableHandleValue out) {
+  if (!state.timeRanges.empty)
+    return WebKit::Fail(cx, "HTMLMediaElement time ranges are not bound");
+  JS::RootedObject ranges(cx);
+  if (!state.timeRanges.empty(cx, &ranges)) return false;
+  out.setObject(*ranges);
+  return true;
+}
 bool Get(JSContext* cx,unsigned argc,JS::Value* vp) {
   auto args=JS::CallArgsFromVp(argc,vp); int field=FunctionSlot(args); const Spec& s=kFields[field];
   Wrapper* entry=ControlReceiver(cx,args.thisv(),"HTMLMediaElement"); if(!entry)return false;
   State& state=*entry->owner; std::optional<DomString> text;
+  // The reflected attribute kinds read the element's own attribute; the inert
+  // defaults below are what Firefox reports for an element with no resource.
   if(s.kind<=2) {
     if(!state.Check(state.model.GetAttribute(entry->key,s.attr,&text)))return false;
     if(s.kind==2) args.rval().setBoolean(text.has_value());
@@ -50,10 +85,48 @@ bool Get(JSContext* cx,unsigned argc,JS::Value* vp) {
     else return Value(cx,field==Preload?DomStringView(u"auto"):DomStringView(),args.rval());
     return true;
   }
+  if(s.kind==23) {
+    // poster is a reflected URL attribute on HTMLVideoElement.
+    if(!state.Check(state.model.GetAttribute(entry->key,s.attr,&text)))return false;
+    if(!text) return (args.rval().setString(JS_NewStringCopyZ(cx,"")),true);
+    return Resolved(cx,state,DomStringView(*text),args.rval());
+  }
+  if(s.kind==24) {
+    if(!state.Check(state.model.GetAttribute(entry->key,s.attr,&text)))return false;
+    args.rval().setBoolean(text.has_value()); return true;
+  }
   switch(s.kind) {
     case 3: args.rval().setNumber(1); break; case 4: args.rval().setNumber(0); break;
     case 5: args.rval().setBoolean(true); break; case 6: args.rval().setBoolean(false); break;
     case 7: case 8: args.rval().setInt32(0); break;
+    case 9: args.rval().setBoolean(false); break;
+    // No resource loaded: duration is NaN, the rates are 1, the intrinsic size is 0.
+    case 10: args.rval().setNaN(); break;
+    case 11: case 12: args.rval().setNumber(1); break;
+    case 21: case 22: args.rval().setInt32(0); break;
+    // An empty time range: no start, no end, and no error.
+    case 13: case 14: case 15: return EmptyRanges(cx,state,args.rval());
+    case 16: args.rval().setNull(); break;
+  // crossOrigin is null when the attribute is absent, and otherwise the
+  // attribute's value, lowercased per its enumerated attribute rules.
+  case 17: {
+    if (!state.Check(state.model.GetAttribute(entry->key, s.attr, &text))) return false;
+    if (!text) { args.rval().setNull(); break; }
+    JS::RootedValue raw(cx);
+    if (!Value(cx, DomStringView(*text), &raw) || !raw.isString()) return false;
+    std::string value;
+    JS::RootedString rawText(cx, raw.toString());
+    if (!rawText || !ToUTF8(cx, rawText, &value)) return false;
+    for (char& ch : value) if (ch >= 'A' && ch <= 'Z') ch = char(ch - 'A' + 'a');
+    if (value != "anonymous" && value != "use-credentials") { args.rval().setNull(); break; }
+    JS::RootedString out(cx, JS_NewStringCopyUTF8N(cx, JS::UTF8Chars(value.data(), value.size())));
+    if (!out) return false;
+    args.rval().setString(out);
+    break;
+  }
+    case 18: args.rval().setNull(); break;
+    // An element with no resource has no tracks.
+    case 19: case 20: args.rval().setNull(); break;
   }
   return true;
 }
@@ -61,7 +134,7 @@ bool Set(JSContext* cx,unsigned argc,JS::Value* vp) {
   auto args=JS::CallArgsFromVp(argc,vp); const Spec& s=kFields[FunctionSlot(args)];
   Wrapper* entry=ControlReceiver(cx,args.thisv(),"HTMLMediaElement"); if(!entry)return false;
   State& state=*entry->owner; DomString text;
-  if(s.kind==2) {
+  if(s.kind==2 || s.kind==24) {
     if(!JS::ToBoolean(args.get(0))) return state.Check(state.model.RemoveAttribute(entry->key,s.attr));
     return state.Check(state.model.SetAttribute(entry->key,s.attr,u""));
   }
@@ -69,7 +142,16 @@ bool Set(JSContext* cx,unsigned argc,JS::Value* vp) {
     if(!std::isfinite(value)||value<0||value>1)return WebKit::FailKind(cx,"volume is outside the valid range",JSEXN_RANGEERR);
     args.rval().setUndefined(); return true;
   }
-  if(s.kind==4) { double value; if(!JS::ToNumber(cx,args.get(0),&value))return false; args.rval().setUndefined(); return true; }
+  // currentTime, playbackRate and defaultPlaybackRate are accepted and do not
+  // move a playhead that has no resource behind it.
+  if(s.kind==4 || s.kind==11 || s.kind==12) {
+    double value; if(!JS::ToNumber(cx,args.get(0),&value))return false; args.rval().setUndefined(); return true;
+  }
+  // poster and crossOrigin are reflected string attributes.
+  if(s.kind==23 || s.kind==17) {
+    if(!ControlString(cx,args.get(0),&text))return false;
+    args.rval().setUndefined(); return state.Check(state.model.SetAttribute(entry->key,s.attr,text));
+  }
   if(!ControlString(cx,args.get(0),&text))return false;
   args.rval().setUndefined(); return state.Check(state.model.SetAttribute(entry->key,s.attr,text));
 }
@@ -197,8 +279,13 @@ bool AddTextTrack(JSContext* cx,unsigned argc,JS::Value* vp) {
 }
 bool InstallMediaElement(State& state) {
   for(size_t i=0;i<std::size(kFields);++i) {
-    bool writable=kFields[i].kind<=4 && i!=CurrentSrc;
-    if(!state.Accessor("HTMLMediaElement",kFields[i].name,Get,int32_t(i),writable?Set:nullptr))return false;
+    const int kind=kFields[i].kind;
+    // src, the boolean attributes, volume, currentTime, playbackRate,
+    // defaultPlaybackRate, poster and crossOrigin are writable; currentSrc and
+    // everything derived from the resource are read-only.
+    const bool writable=i!=CurrentSrc &&
+        (kind<=4 || kind==11 || kind==12 || kind==17 || kind==23 || kind==24);
+    if(!state.Accessor(kInterfaceOf(i),kFields[i].name,Get,int32_t(i),writable?Set:nullptr))return false;
   }
   if(!state.Accessor("HTMLMediaElement","mediaKeys",MediaKeysGet,0,nullptr) ||
      !state.Accessor("HTMLMediaElement","onencrypted",HandlerGet,0,HandlerSet) ||

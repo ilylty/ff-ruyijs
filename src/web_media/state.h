@@ -30,7 +30,8 @@ struct State {
       mediaRecorder, capabilities, metadata, session, textTrack, textCue,
       cueList, trackList, vttCue, keySession, keyStatusMap, keySystemAccess,
       keys, keyError, videoColorSpace, imageDecoder, imageTrackList, imageTrack, videoFrame, vttRegion, audioData, canvasCapture,
-      audioDecoder, audioEncoder, videoDecoder, videoEncoder, encodedAudioChunk, encodedVideoChunk;
+      audioDecoder, audioEncoder, videoDecoder, videoEncoder, encodedAudioChunk, encodedVideoChunk,
+      timeRanges;
   interaction::Realm& events;
   browser_environment::Environment& environment;
   // The "media" group's effective values. The device list starts at Firefox's
@@ -58,6 +59,7 @@ struct State {
      keySession(c),keyStatusMap(c),keySystemAccess(c),keys(c),keyError(c),videoColorSpace(c),
      imageDecoder(c),imageTrackList(c),imageTrack(c),videoFrame(c),vttRegion(c),audioData(c),canvasCapture(c),
      audioDecoder(c),audioEncoder(c),videoDecoder(c),videoEncoder(c),encodedAudioChunk(c),encodedVideoChunk(c),
+     timeRanges(c),
      events(e),environment(b),navigator(c),device(c),capabilitiesObject(c),mediaSession(c),imageRectPrototype(c),mediaStreamErrorPrototype(c),secure(c),
      addListener(c),removeListener(c),streamPreventDefault(c),exceptionConstructor(c),arrayValues(c){ RegisterState(*this); }
   ~State(){ UnregisterState(*this); }

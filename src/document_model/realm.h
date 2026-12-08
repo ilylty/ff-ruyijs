@@ -63,6 +63,12 @@ struct TextTrackPorts {
   bool (*append)(JSContext*, JS::HandleObject list, const char* kind, JS::HandleString label,
                  JS::HandleString language, JS::MutableHandleObject track) = nullptr;
 };
+// WebMedia's TimeRanges factory for HTMLMediaElement's buffered, seekable and
+// played. An element with no resource has an empty range in all three, so one
+// factory serves them. Bound after WebMedia installs.
+struct TimeRangesPort {
+  bool (*empty)(JSContext*, JS::MutableHandleObject) = nullptr;
+};
 // Resource Network owns transport; Document Model reports only the resolved
 // URL/referrer and receives the HTTP success decision. The port returns at
 // once; `done(request, outcome)` runs later on this thread at a task boundary
@@ -147,6 +153,7 @@ class Realm final {
   using FileListPort = bool (*)(void*, JS::HandleObject files, JS::MutableHandleObject result);
   void SetFileListPort(FileListPort port, void* context);
   void SetTextTrackPorts(TextTrackPorts ports);
+  void SetTimeRangesPort(TimeRangesPort port);
   // Rule and computed declarations (Styling) answer the CSSStyleDeclaration
   // and CSSStyleProperties members this owner installs once (style_port.h).
   void SetStyleDeclarationPort(StyleDeclarationPort port);

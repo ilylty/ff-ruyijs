@@ -5,6 +5,7 @@
 #include "web_media/realm.h"
 #include "web_media/state.h"
 #include "web_media/text_track.h"
+#include "web_media/legacy_values.h"
 #include "jsapi.h"
 #include "js/Array.h"
 #include "js/Object.h"
@@ -17,6 +18,13 @@ bool NewElementTextTrackList(JSContext* cx, JS::MutableHandleObject list) {
   if (!state) return WebKit::Fail(cx, "TextTrackList has no media realm");
   list.set(NewTextTrackList(*state));
   return list != nullptr;
+}
+
+// The empty TimeRanges a media element with no resource reports.
+bool NewEmptyTimeRanges(JSContext* cx, JS::MutableHandleObject ranges) {
+  State* state = StateForGlobal(JS::CurrentGlobalOrNull(cx));
+  if (!state) return WebKit::Fail(cx, "TimeRanges has no media realm");
+  return NewEmptyTimeRanges(*state, ranges);
 }
 
 // addTextTrack: a new track in the list's realm, mode "hidden" (HTML

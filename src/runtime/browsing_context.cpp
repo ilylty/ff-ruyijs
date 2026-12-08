@@ -208,6 +208,7 @@ BrowsingContext::~BrowsingContext() {
     document->SetElementScrollPort({});
     document->SetMediaKeysCheckPort(nullptr, nullptr);
     document->SetTextTrackPorts({});
+    document->SetTimeRangesPort({});
     document->SetStyleDeclarationPort({});
     document->SetGeometryFactory(nullptr);
     document->SetStyleNotifyPort(nullptr, nullptr);
@@ -508,6 +509,7 @@ bool BrowsingContext::Finish(Frames& owner) {
   }, nullptr);
   document->SetTextTrackPorts({web_media::NewElementTextTrackList,
                                web_media::AppendElementTextTrack});
+  document->SetTimeRangesPort({web_media::NewEmptyTimeRanges});
   indexeddb = std::make_unique<web_indexeddb::Realm>(cx, page, *helpers, *interaction,
       *environment, origin ? origin->indexeddb.get() : nullptr);
   if (!indexeddb->Install()) return false;

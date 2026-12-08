@@ -277,6 +277,7 @@ void Realm::SetMediaKeysCheckPort(MediaKeysCheckPort port, void* context) {
   state_->mediaKeysCheckContext = context;
 }
 void Realm::SetTextTrackPorts(TextTrackPorts ports) { state_->textTracks = ports; }
+void Realm::SetTimeRangesPort(TimeRangesPort port) { state_->timeRanges = port; }
 void Realm::SetStyleDeclarationPort(StyleDeclarationPort port) { state_->styleDeclarations = port; }
 void Realm::SetOffsetGeometryPort(OffsetGeometryPort port, void* context) {
   state_->offsetGeometry = port;

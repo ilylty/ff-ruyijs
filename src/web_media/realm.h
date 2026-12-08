@@ -18,6 +18,9 @@ bool NewElementTextTrackList(JSContext*, JS::MutableHandleObject list);
 bool AppendElementTextTrack(JSContext*, JS::HandleObject list, const char* kind,
                             JS::HandleString label, JS::HandleString language,
                             JS::MutableHandleObject track);
+// HTMLMediaElement's TimeRanges port (document_model::TimeRangesPort): the empty
+// range an element with no resource reports for buffered, seekable and played.
+bool NewEmptyTimeRanges(JSContext*, JS::MutableHandleObject ranges);
 class Realm {
  public:
   Realm(JSContext*,JS::HandleObject,PageHelpers&,interaction::Realm&,

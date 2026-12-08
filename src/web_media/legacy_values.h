@@ -9,5 +9,8 @@ bool InstallLegacyValues(State&);
 bool NewMediaDeviceInfo(State&, const char* deviceId, const char* kind,
                         const char* label, const char* groupId,
                         JS::MutableHandleObject out);
+// The empty TimeRanges: a media element with no resource has no buffered,
+// seekable or played range at all.
+bool NewEmptyTimeRanges(State&, JS::MutableHandleObject out);
 }
 #endif

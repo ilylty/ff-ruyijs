@@ -2,6 +2,7 @@
 #include "web_media/media_runtime.h"
 #include "runtime/native_constructor_trace.h"
 #include "runtime/page_helpers.h"
+#include "js/Conversions.h"
 #include "jsapi.h"
 #include "js/Object.h"
 #include "js/PropertyAndElement.h"
@@ -36,6 +37,12 @@ bool Getter(JSContext* cx, unsigned argc, JS::Value* vp) {
     args.rval().set(JS::GetReservedSlot(object, slot));
     return JS_WrapValue(cx, args.rval());
   }
+  if (clasp == &kTimeRanges) {
+    // The only TimeRanges this runtime hands out is the empty one, so length is 0
+    // and the range carries no boundaries.
+    args.rval().setInt32(0);
+    return true;
+  }
   return WebKit::Fail(cx, "Media value has no script-visible backing data");
 }
 
@@ -45,6 +52,12 @@ bool Method(JSContext* cx, unsigned argc, JS::Value* vp) {
   const JSClass* clasp = slot == 0 ? &kMediaDeviceInfoClass : &kTimeRanges;
   JS::RootedObject object(cx);
   if (!MediaReceiver(cx, args.thisv(), clasp, &object)) return false;
+  if (clasp == &kTimeRanges) {
+    // start() and end() index into an empty range, which is an IndexSizeError.
+    double index = 0;
+    if (!JS::ToNumber(cx, args.get(0), &index)) return false;
+    return WebKit::Fail(cx, "IndexSizeError: index is out of range");
+  }
   return WebKit::Fail(cx, "Media value has no script-visible backing data");
 }
 
@@ -66,15 +79,15 @@ bool InstallLegacyValues(State& s) {
   const char* ranges[] = {"length"};
   const char* quality[] = {"creationTime", "totalVideoFrames", "droppedVideoFrames"};
   WebFace& device = s.deviceInfo;
-  WebFace mediaError(s.cx), timeRanges(s.cx), playback(s.cx);
+  WebFace mediaError(s.cx), playback(s.cx);
   if (!DefineValue(s, "MediaDeviceInfo", &kMediaDeviceInfoClass, device, devices, 4, 0) ||
       !s.kit.Method(device, "MediaDeviceInfo", "toJSON", Method, 0, 0) ||
       !MediaConstructorLast(s, device) ||
       !DefineValue(s, "MediaError", &kMediaError, mediaError, error, 2, 4) ||
-      !DefineValue(s, "TimeRanges", &kTimeRanges, timeRanges, ranges, 1, 6) ||
-      !s.kit.Method(timeRanges, "TimeRanges", "start", Method, 1, 2) ||
-      !s.kit.Method(timeRanges, "TimeRanges", "end", Method, 1, 1) ||
-      !MediaConstructorLast(s, timeRanges) ||
+      !DefineValue(s, "TimeRanges", &kTimeRanges, s.timeRanges, ranges, 1, 6) ||
+      !s.kit.Method(s.timeRanges, "TimeRanges", "start", Method, 1, 2) ||
+      !s.kit.Method(s.timeRanges, "TimeRanges", "end", Method, 1, 1) ||
+      !MediaConstructorLast(s, s.timeRanges) ||
       !DefineValue(s, "VideoPlaybackQuality", &kPlaybackQuality, playback, quality, 3, 9))
     return false;
   if (!MediaConstructorLast(s, playback)) return false;
@@ -104,6 +117,15 @@ bool NewMediaDeviceInfo(State& s, const char* deviceId, const char* kind,
     if (!text) return false;
     JS::SetReservedSlot(object, slot, JS::StringValue(text));
   }
+  out.set(object);
+  return true;
+}
+
+// The empty TimeRanges: a media element with no resource has no buffered,
+// seekable or played range at all.
+bool NewEmptyTimeRanges(State& s, JS::MutableHandleObject out) {
+  JS::RootedObject object(s.cx, s.kit.New(&kTimeRanges, s.timeRanges.prototype));
+  if (!object) return false;
   out.set(object);
   return true;
 }
