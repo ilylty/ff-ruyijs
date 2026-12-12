@@ -67,7 +67,7 @@ bool ConvertInit(JSContext* cx, JS::HandleValue init, std::vector<Entry>* entrie
   if (!JS_HasPropertyById(cx, object, iteratorId, &iterable)) return false;
   const bool ok = iterable ? PairsFromIterable(cx, init, entries)
                            : RecordFromObject(cx, object, entries);
-  if (ok) {
+  if (ok && cf_log::body_handle() != nullptr) {
     // ruyitrace records the parsed form fields as a body_builder entry; this is
     // the one place a URLSearchParams learns its contents.
     std::string fields = "[";

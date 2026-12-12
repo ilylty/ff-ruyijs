@@ -156,7 +156,7 @@ bool Timer(JSContext* cx, unsigned argc, JS::Value* vp) {
   if (argc > 1 && !JS::ToInt32(cx, args[1], &delay)) return false;
   // Recorded after the conversions the page already observes, matching ruyitrace,
   // which reports the resolved delay rather than the raw argument.
-  {
+  if (cf_log::trace_handle() != nullptr) {
     std::string handlerText;
     if (JSObject* callable = handler.isObject() ? &handler.toObject() : nullptr) {
       JS::RootedFunction function(cx, JS_GetObjectFunction(callable));

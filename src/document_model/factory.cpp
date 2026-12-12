@@ -48,13 +48,17 @@ bool TracedNative(JSContext* cx, unsigned argc, JS::Value* vp) {
 }  // namespace
 JSObject* State::Function(JSNative callback, const char* name, unsigned length,
                            int32_t slot, unsigned flags) {
-  JS::RootedFunction function(cx, js::NewFunctionWithReserved(cx, TracedNative, length, flags, name));
+  const bool traced = cf_log::trace_handle() != nullptr;
+  JS::RootedFunction function(cx, js::NewFunctionWithReserved(
+      cx, traced ? TracedNative : callback, length, flags, name));
   if (!function) return nullptr;
   JS::RootedObject object(cx, JS_GetFunctionObject(function));
   js::SetFunctionNativeReserved(object, 0, JS::PrivateValue(this));
   js::SetFunctionNativeReserved(object, 1, JS::Int32Value(slot));
-  js::SetFunctionNativeReserved(object, 2, JS::PrivateValue(
-      reinterpret_cast<void*>(callback)));
+  if (traced) {
+    js::SetFunctionNativeReserved(object, 2, JS::PrivateValue(
+        reinterpret_cast<void*>(callback)));
+  }
   if (!functions.get().append(object)) { JS_ReportOutOfMemory(cx); return nullptr; }
   return object;
 }
@@ -63,22 +67,42 @@ bool State::Method(const char* iface, const char* name, JSNative callback,
   JS::RootedObject target(cx, Find(iface)->prototype);
   JS::RootedObject method(cx, Function(callback, name, length, slot));
   if (!method) return false;
-  RecordMemberBinding(method, iface, name, "call");
+  if (cf_log::trace_handle() != nullptr) RecordMemberBinding(method, iface, name, "call");
   return JS_DefineProperty(cx, target, name, method, JSPROP_ENUMERATE);
 }
 bool State::Accessor(const char* iface, const char* name, JSNative getter,
                      int32_t slot, JSNative setter) {
   JS::RootedObject target(cx, Find(iface)->prototype);
-  std::string getName = std::string("get ") + name;
-  JS::RootedObject get(cx, Function(getter, getName.c_str(), 0, slot));
+  const bool traced = cf_log::trace_handle() != nullptr;
+  const size_t nlen = std::strlen(name);
+  char stackBuf[128];
+  std::string heapBuf;
+  const char* getName = nullptr;
+  if (nlen + 5 <= sizeof(stackBuf)) {
+    std::memcpy(stackBuf, "get ", 4);
+    std::memcpy(stackBuf + 4, name, nlen + 1);
+    getName = stackBuf;
+  } else {
+    heapBuf.reserve(nlen + 4);
+    heapBuf.append("get ", 4).append(name, nlen);
+    getName = heapBuf.c_str();
+  }
+  JS::RootedObject get(cx, Function(getter, getName, 0, slot));
   if (!get) return false;
-  RecordMemberBinding(get, iface, name, "get");
+  if (traced) RecordMemberBinding(get, iface, name, "get");
   JS::RootedObject set(cx);
   if (setter) {
-    std::string setName = std::string("set ") + name;
-    set = Function(setter, setName.c_str(), 1, slot);
+    const char* setName = nullptr;
+    if (nlen + 5 <= sizeof(stackBuf)) {
+      stackBuf[0] = 's';
+      setName = stackBuf;
+    } else {
+      heapBuf[0] = 's';
+      setName = heapBuf.c_str();
+    }
+    set = Function(setter, setName, 1, slot);
     if (!set) return false;
-    RecordMemberBinding(set, iface, name, "set");
+    if (traced) RecordMemberBinding(set, iface, name, "set");
   }
   return JS_DefineProperty(cx, target, name, get, set, JSPROP_ENUMERATE);
 }
@@ -109,8 +133,10 @@ bool State::DefineInterface(const char* name, JS::HandleObject parent, int32_t k
       !JS_DefineProperty(cx, entry->prototype, "constructor", entry->constructor, 0) ||
       !JS_DefinePropertyById(cx, entry->prototype, id, tag, JSPROP_READONLY) ||
       !JS_DefineProperty(cx, page, name, entry->constructor, 0)) return false;
+  Interface* raw = entry.get();
   entry->next = std::move(interfaces);
   interfaces = std::move(entry);
+  interfaceIndex.emplace(raw->name, raw);
   return true;
 }
 bool State::TraceInterface(const char* name) {

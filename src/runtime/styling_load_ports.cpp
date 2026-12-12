@@ -1,12 +1,21 @@
 #include "runtime/styling_load_ports.h"
 #include "runtime/browsing_context.h"
+#include "runtime/capabilities.h"
 #include "resource_network/page_http.h"
 #include "resource_network/async_http.h"
 #include <memory>
 namespace ruyijs {
 void BindStylingLoads(BrowsingContext& owner, resource_network::Realm& resources) {
+  if (!owner.styling) return;
   owner.styling->SetLoadPort([](void* context,const web_styling::StyleLoadRequest& request,
                                 web_styling::StyleLoadResult* result) {
+    if (CurrentCapabilities().ShouldBlockRequest("stylesheet", request.url)) {
+      result->fetched = true;
+      result->status = 200;
+      result->body.clear();
+      result->headers = {{"content-type", "text/css"}};
+      return true;
+    }
     resource_network::HeaderPairs headers;
     if (request.cors) headers.emplace_back("Origin",request.origin);
     resource_network::HttpResult http;
@@ -22,6 +31,14 @@ void BindStylingLoads(BrowsingContext& owner, resource_network::Realm& resources
   // cookies and Resource Timing), so sheets load in parallel off the JS thread.
   owner.styling->SetLoadStartPort([](void* context,const web_styling::StyleLoadRequest& request,
                                      web_styling::StyleLoadDone done) {
+    if (CurrentCapabilities().ShouldBlockRequest("stylesheet", request.url)) {
+      web_styling::StyleLoadResult result;
+      result.fetched = true;
+      result.status = 200;
+      result.headers = {{"content-type", "text/css"}};
+      done(std::move(result));
+      return true;
+    }
     auto source=static_cast<resource_network::Realm*>(context)->AsyncSource();
     if (!source) return false;
     resource_network::HeaderPairs headers;
@@ -48,6 +65,7 @@ void BindStylingLoads(BrowsingContext& owner, resource_network::Realm& resources
 StylingLoadBinding::StylingLoadBinding(BrowsingContext& owner,resource_network::Realm& resources)
     : owner_(owner) { BindStylingLoads(owner,resources); }
 StylingLoadBinding::~StylingLoadBinding() {
+  if (!owner_.styling) return;
   owner_.styling->SetLoadPort(nullptr,nullptr);
   owner_.styling->SetLoadStartPort(nullptr,nullptr);
   owner_.styling->SetLoadEventPort(nullptr,nullptr);

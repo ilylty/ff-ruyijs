@@ -1,4 +1,5 @@
 [submodule "firefox"]
 	path = firefox
 	url = https://github.com/mozilla-firefox/firefox.git
+	branch = main
 	shallow = true

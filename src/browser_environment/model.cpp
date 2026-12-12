@@ -44,7 +44,7 @@ bool Model::TouchEventsEnabled(bool* result) const noexcept {
 
 bool Model::Read(Kind kind, uint32_t field, FieldValue* result) const noexcept {
   if (!impl_) return false;
-  {
+  if (cf_log::handle() != nullptr) {
     // Challenge-research access log (RUYIJS_CF_ACCESS_LOG).
     static const char* const kindNames[] = {"navigator", "screen", "location", "history",
         "locale", "webgl", "webgpu", "viewport", "permissions", "geolocation", "speech",

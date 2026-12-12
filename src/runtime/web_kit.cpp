@@ -117,12 +117,31 @@ bool WebKit::Method(WebFace& face, const char* iface, const char* name, JSNative
 }
 bool WebKit::Accessor(WebFace& face, const char* iface, const char* name, JSNative getter,
                       JSNative setter, int32_t slot) {
-  std::string getName = std::string("get ") + name;
-  JS::RootedObject get(cx, Function(getter, getName.c_str(), 0, slot));
+  const size_t nlen = std::strlen(name);
+  char stackBuf[128];
+  std::string heapBuf;
+  const char* getName = nullptr;
+  if (nlen + 5 <= sizeof(stackBuf)) {
+    std::memcpy(stackBuf, "get ", 4);
+    std::memcpy(stackBuf + 4, name, nlen + 1);
+    getName = stackBuf;
+  } else {
+    heapBuf.reserve(nlen + 4);
+    heapBuf.append("get ", 4).append(name, nlen);
+    getName = heapBuf.c_str();
+  }
+  JS::RootedObject get(cx, Function(getter, getName, 0, slot));
   JS::RootedObject set(cx);
   if (setter) {
-    std::string setName = std::string("set ") + name;
-    set = Function(setter, setName.c_str(), 1, slot);
+    const char* setName = nullptr;
+    if (nlen + 5 <= sizeof(stackBuf)) {
+      stackBuf[0] = 's';
+      setName = stackBuf;
+    } else {
+      heapBuf[0] = 's';
+      setName = heapBuf.c_str();
+    }
+    set = Function(setter, setName, 1, slot);
     if (!set) return false;
   }
   if (!get || !JS_DefineProperty(cx, face.prototype, name, get, set, JSPROP_ENUMERATE))

@@ -86,7 +86,7 @@ bool Click(JSContext* cx, BrowsingContext& active, JS::HandleObject target, doub
     if (c->parent->document->WrapNode(c->frame_element, &frameObj) && frameObj) {
       std::array<double, 4> fRect{};
       bool fPresent = false;
-      if (!c->parent->geometry->MeasureElement(frameObj, &fRect, &fPresent, true))
+      if (c->parent->geometry && !c->parent->geometry->MeasureElement(frameObj, &fRect, &fPresent, true))
         JS_ClearPendingException(cx);
       if (fPresent) {
         gScreen.x += fRect[0];
@@ -121,11 +121,11 @@ bool Click(JSContext* cx, BrowsingContext& active, JS::HandleObject target, doub
     std::array<double, 4> rect{};
     bool present = false;
     if (hitChild) {
-      if (!ownerCtx->geometry->MeasureElement(dispatchTarget, &rect, &present, true)) {
+      if (ownerCtx->geometry && !ownerCtx->geometry->MeasureElement(dispatchTarget, &rect, &present, true)) {
         JS_ClearPendingException(cx);
         present = false;
       }
-      if (!present) {
+      if (!present && ownerCtx->geometry) {
         if (!ownerCtx->geometry->MeasureElement(dispatchTarget, &rect, &present, false)) {
           JS_ClearPendingException(cx);
           present = false;
@@ -134,13 +134,13 @@ bool Click(JSContext* cx, BrowsingContext& active, JS::HandleObject target, doub
       x = present ? std::round(rect[0] + rect[2] / 2 + offsetX) : 0;
       y = present ? std::round(rect[1] + rect[3] / 2 + offsetY) : 0;
     } else {
-      if (!ownerCtx->geometry->MeasureElement(dispatchTarget, &rect, &present, false)) {
+      if (ownerCtx->geometry && !ownerCtx->geometry->MeasureElement(dispatchTarget, &rect, &present, false)) {
         JS_ClearPendingException(cx);
         present = false;
       }
       x = present ? std::round(rect[0] + rect[2] / 2 + offsetX) : 0;
       y = present ? std::round(rect[1] + rect[3] / 2 + offsetY) : 0;
-      if (present && ownerCtx->frames) {
+      if (present && ownerCtx->frames && ownerCtx->geometry) {
         JS::RootedObject rootEl(cx);
         if (!ownerCtx->document->DocumentElement(&rootEl)) {
           JS_ClearPendingException(cx);
@@ -228,7 +228,7 @@ bool Click(JSContext* cx, BrowsingContext& active, JS::HandleObject target, doub
       }
       std::array<double, 4> contentRect{};
       bool present = false;
-      if (!dispatchCtx->geometry->MeasureElement(frameObj, &contentRect, &present, true)) {
+      if (!dispatchCtx->geometry || !dispatchCtx->geometry->MeasureElement(frameObj, &contentRect, &present, true)) {
         JS_ClearPendingException(cx);
         present = false;
       }
@@ -251,7 +251,7 @@ bool Click(JSContext* cx, BrowsingContext& active, JS::HandleObject target, doub
     JS::RootedObject childRoot(cx);
     if (!dispatchCtx->document->DocumentElement(&childRoot)) return false;
     JS::RootedObject childTarget(cx, childRoot);
-    if (childRoot) {
+    if (childRoot && dispatchCtx->geometry) {
       std::vector<document_model::NodeKey> childHits;
       if (!dispatchCtx->geometry->HitTestPoint(childRoot, x, y, false, &childHits)) {
         JS_ClearPendingException(cx);

@@ -1,4 +1,7 @@
 #include "runtime/runtime.h"
+#include "runtime/browsing_context.h"
+#include "runtime/capabilities.h"
+#include "runtime/lazy_domains.h"
 #include "runtime/page_reference.h"
 #include "runtime/exception_capture.h"
 #include "runtime/page_helpers.h"
@@ -12,7 +15,9 @@
 #include <cstring>
 #include <string>
 #include "js/GlobalObject.h"
+#include "js/GCAPI.h"
 #include "js/PropertyAndElement.h"
+#include "js/String.h"
 #include "jsapi.h"
 #include "js/Initialization.h"
 #include "js/Object.h"
@@ -35,7 +40,44 @@ PageFrames* FramesOf(JSObject* page) {
 // (enumerable, configurable, read-only, like the donor's WindowProxy).
 bool PageResolve(JSContext* cx, JS::HandleObject page, JS::HandleId id, bool* resolved) {
   if (!JS_ResolveStandardClass(cx, page, id, resolved)) return false;
-  if (*resolved || !id.isInt() || id.toInt() < 0) return true;
+  if (*resolved) return true;
+  if (id.isString()) {
+    BrowsingContext* ctx = GetPageContext(page);
+    if (ctx && ctx->postFinish && CurrentCapabilities().AnyLazy()) {
+      JSString* s = id.toString();
+      if (JS::StringHasLatin1Chars(s)) {
+        DomainId dom{};
+        bool matched = false;
+        bool secureOnly = false;
+        {
+          JSLinearString* lin = JS_ASSERT_STRING_IS_LINEAR(s);
+          JS::AutoCheckCannotGC nogc;
+          const char* chars =
+              reinterpret_cast<const char*>(JS::GetLatin1LinearStringChars(nogc, lin));
+          std::string_view sv(chars, JS::GetStringLength(s));
+          matched = LookupLazyGlobalDomain(sv, &dom);
+          if (matched) secureOnly = IsLazyGlobalSecureOnly(dom, sv);
+        }
+        if (matched && CurrentCapabilities().Lazy(dom) && !ctx->DomainInstalled(dom)) {
+          if (secureOnly) {
+            JS::RootedValue sec(cx);
+            if (!JS_GetProperty(cx, page, "isSecureContext", &sec)) return false;
+            if (!sec.isTrue()) {
+              *resolved = false;
+              return true;
+            }
+          }
+          if (!ctx->EnsureDomain(dom)) return false;
+          bool has = false;
+          if (!JS_HasOwnPropertyById(cx, page, id, &has)) return false;
+          *resolved = has;
+          return true;
+        }
+      }
+    }
+    return true;
+  }
+  if (!id.isInt() || id.toInt() < 0) return true;
   PageFrames* frames = FramesOf(page);
   const size_t index = size_t(id.toInt());
   if (!frames || !frames->count || index >= frames->count(frames->context)) return true;
@@ -49,7 +91,21 @@ bool PageResolve(JSContext* cx, JS::HandleObject page, JS::HandleId id, bool* re
   return true;
 }
 bool PageMayResolve(const JSAtomState& names, jsid id, JSObject* maybe) {
-  return id.isInt() || JS_MayResolveStandardClass(names, id, maybe);
+  if (id.isInt() || JS_MayResolveStandardClass(names, id, maybe)) return true;
+  if (id.isString() && CurrentCapabilities().AnyLazy()) {
+    JSString* s = id.toString();
+    if (JS::StringHasLatin1Chars(s)) {
+      JSLinearString* lin = JS_ASSERT_STRING_IS_LINEAR(s);
+      JS::AutoCheckCannotGC nogc;
+      const char* chars =
+          reinterpret_cast<const char*>(JS::GetLatin1LinearStringChars(nogc, lin));
+      DomainId dom{};
+      if (LookupLazyGlobalDomain(std::string_view(chars, JS::GetStringLength(s)), &dom)) {
+        return CurrentCapabilities().Lazy(dom);
+      }
+    }
+  }
+  return false;
 }
 // Own keys list the child indices first (Firefox: indexed properties precede
 // the named ones), then the standard classes.
@@ -83,7 +139,12 @@ bool PageEnumerate(JSContext* cx, JS::HandleObject page, JS::MutableHandleIdVect
       if (!JS_HasOwnPropertyById(cx, page, index, &found)) return false;
     }
   }
-  return JS_NewEnumerateStandardClasses(cx, page, properties, enumerableOnly);
+  if (!JS_NewEnumerateStandardClasses(cx, page, properties, enumerableOnly)) return false;
+  if (BrowsingContext* ctx = GetPageContext(page);
+      ctx && ctx->postFinish && !ctx->lazyEnumerateGuard && CurrentCapabilities().AnyLazy()) {
+    if (!AppendLazyEnumeratedGlobals(cx, *ctx, page, properties, enumerableOnly)) return false;
+  }
+  return true;
 }
 const JSClassOps kPageOps = {nullptr, nullptr, nullptr, PageEnumerate, PageResolve, PageMayResolve,
                              nullptr, nullptr, nullptr, JS_GlobalObjectTraceHook};
@@ -115,6 +176,16 @@ void SetPageFrames(JS::HandleObject page, PageFrames* frames) {
   if (!page || JS::GetClass(page) != &kPageClass) return;
   JS::SetReservedSlot(page, JSCLASS_GLOBAL_SLOT_COUNT + unsigned(PageReference::Frames),
                       frames ? JS::PrivateValue(frames) : JS::UndefinedValue());
+}
+void SetPageContext(JS::HandleObject page, BrowsingContext* context) {
+  if (!page || JS::GetClass(page) != &kPageClass) return;
+  JS::SetReservedSlot(page, JSCLASS_GLOBAL_SLOT_COUNT + unsigned(PageReference::Context),
+                      context ? JS::PrivateValue(context) : JS::UndefinedValue());
+}
+BrowsingContext* GetPageContext(JSObject* page) {
+  if (!page || JS::GetClass(page) != &kPageClass) return nullptr;
+  const JS::Value value = JS::GetReservedSlot(page, JSCLASS_GLOBAL_SLOT_COUNT + unsigned(PageReference::Context));
+  return value.isUndefined() ? nullptr : static_cast<BrowsingContext*>(value.toPrivate());
 }
 bool InvalidatePageFrames(JSContext* cx, JS::HandleObject page) {
   if (!page || JS::GetClass(page) != &kPageClass) return true;

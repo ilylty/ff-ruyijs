@@ -37,14 +37,16 @@ bool BindTopLevelDocument(void* assembly, BrowsingContext& target) {
   BindDocumentEvents(target, owners.pages);
   // The shared IndexedDB store's task moves to this document; the port to the
   // one Scheduling queue that runtime.cpp bound stays with the store.
-  if (!target.indexeddb->AdoptStore()) return false;
+  if (target.indexeddb && !target.indexeddb->AdoptStore()) return false;
   // Web Audio reads currentTime from the Context's one clock owner.
-  target.audio->SetClockPort([](void* context) {
-    return static_cast<execution_scheduling::Realm*>(context)->ClockSeconds();
-  }, &owners.scheduling);
-  target.audio->SetTaskPort([](void* context, JS::HandleObject callback) {
-    return static_cast<execution_scheduling::Realm*>(context)->PostTask(callback);
-  }, &owners.scheduling);
+  if (target.audio) {
+    target.audio->SetClockPort([](void* context) {
+      return static_cast<execution_scheduling::Realm*>(context)->ClockSeconds();
+    }, &owners.scheduling);
+    target.audio->SetTaskPort([](void* context, JS::HandleObject callback) {
+      return static_cast<execution_scheduling::Realm*>(context)->PostTask(callback);
+    }, &owners.scheduling);
+  }
   if (owners.monitor.enabled()) BindMonitor(target, &owners.monitor);
   return true;
 }
@@ -57,19 +59,21 @@ void RetireTopLevelDocument(void* assembly, BrowsingContext& target) {
   if (target.navigatorNetwork) target.navigatorNetwork->RetireNativeFetches();
   if (target.navigatorNetwork) target.navigatorNetwork->RetireWebTransports();
   owners.frames.RetireUnder(target);
-  target.workers->Stop();
+  if (target.workers) target.workers->Stop();
   target.document->SetScriptPort(nullptr, nullptr);
   target.document->SetFormPorts(nullptr, nullptr, nullptr);
   target.document->RetireImageLoads();
   target.platform->ClearDocumentUrls();
   target.environment->RetireMessages();
-  target.messaging->Retire();
+  if (target.messaging) target.messaging->Retire();
   target.environment->SetNavigatePort(nullptr, nullptr);
   target.environment->SetHashChangePort(nullptr, nullptr);
   target.environment->SetPopStatePort(nullptr, nullptr);
   target.environment->SetEventPort(nullptr, nullptr);
-  target.audio->SetClockPort(nullptr, nullptr);
-  target.audio->SetTaskPort(nullptr, nullptr);
+  if (target.audio) {
+    target.audio->SetClockPort(nullptr, nullptr);
+    target.audio->SetTaskPort(nullptr, nullptr);
+  }
   BindMonitor(target, nullptr);
   // A retired document's timelines go inactive and queue no further animation work.
   if (target.animation) target.animation->SetSchedulingPorts({});

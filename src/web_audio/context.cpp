@@ -6,6 +6,7 @@
 #include "js/PropertyAndElement.h"
 #include "js/String.h"
 #include "runtime/native_constructor_trace.h"
+#include <cmath>
 
 namespace ruyijs::web_audio {
 using detail::IsContext;
@@ -51,24 +52,37 @@ bool ContextCtor(JSContext* cx, unsigned argc, JS::Value* vp) {
   double rate = state->model.sample_rate();
   if (!offline && CurrentProfile().hasSampleRate) rate = CurrentProfile().sampleRate;
   if (offline) {
-    double rawChannels = 1, rawLength = 0, rawRate = 44100;
-    if ((args.length() > 0 && !JS::ToNumber(cx, args[0], &rawChannels)) ||
-        (args.length() > 1 && !JS::ToNumber(cx, args[1], &rawLength)) ||
-        (args.length() > 2 && !JS::ToNumber(cx, args[2], &rawRate))) return false;
-    if (!(rawChannels >= 1 && rawChannels <= 32) || !(rawLength >= 0) ||
-        !(rawRate >= 8000 && rawRate <= 96000))
+    double rawChannels = 1, rawLength = 0, rawRate = 0;
+    if (args.length() == 1 && args[0].isObject()) {
+      JS::RootedObject opts(cx, &args[0].toObject());
+      JS::RootedValue vCh(cx), vLen(cx), vRate(cx);
+      if (!JS_GetProperty(cx, opts, "numberOfChannels", &vCh) ||
+          !JS_GetProperty(cx, opts, "length", &vLen) ||
+          !JS_GetProperty(cx, opts, "sampleRate", &vRate)) return false;
+      if (vLen.isUndefined() || vRate.isUndefined())
+        return WebKit::Fail(cx, "Missing required member of OfflineAudioContextOptions.");
+      if (!vCh.isUndefined() && !JS::ToNumber(cx, vCh, &rawChannels)) return false;
+      if (!JS::ToNumber(cx, vLen, &rawLength) || !JS::ToNumber(cx, vRate, &rawRate)) return false;
+    } else if (args.length() >= 3) {
+      if (!JS::ToNumber(cx, args[0], &rawChannels) ||
+          !JS::ToNumber(cx, args[1], &rawLength) ||
+          !JS::ToNumber(cx, args[2], &rawRate)) return false;
+    } else {
+      return WebKit::Fail(cx, "OfflineAudioContext constructor requires an options dictionary or 3 arguments.");
+    }
+    if (!std::isfinite(rawRate))
+      return WebKit::Fail(cx, "OfflineAudioContext sampleRate is not a finite floating-point value.");
+    if (!(rawChannels >= 1 && rawChannels <= 32) || !(rawLength >= 1) ||
+        !(rawRate >= 3000 && rawRate <= 768000))
       return ThrowDOMException(*state, "NotSupportedError",
                                "OfflineAudioContext dimensions are out of range");
     channels = int32_t(rawChannels);
     length = int32_t(rawLength);
     rate = rawRate;
   }
-  // Firefox's autoplay policy starts a live AudioContext suspended until the
-  // page has been activated; this runtime tracks no activation, so the live
-  // context reports "suspended" like a page without user activation. An offline
-  // context renders as soon as startRendering runs.
-  JS::SetReservedSlot(object, kContextStateSlot,
-                      JS::Int32Value(offline ? kRunningState : kSuspendedState));
+  // Per W3C Web Audio & Firefox 160, both AudioContext (without activation) and
+  // OfflineAudioContext (before startRendering()) start in "suspended" state.
+  JS::SetReservedSlot(object, kContextStateSlot, JS::Int32Value(kSuspendedState));
   JS::SetReservedSlot(object, kContextChannelsSlot, JS::Int32Value(channels));
   JS::SetReservedSlot(object, kContextLengthSlot, JS::Int32Value(length));
   JS::SetReservedSlot(object, kContextRateSlot, JS::DoubleValue(rate));

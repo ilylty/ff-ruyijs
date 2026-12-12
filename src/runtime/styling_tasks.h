@@ -5,10 +5,14 @@ namespace ruyijs {
 void BindStylingTasks(web_styling::Realm&, execution_scheduling::Realm&);
 class StylingTaskBinding {
  public:
-  StylingTaskBinding(web_styling::Realm& styling, execution_scheduling::Realm& scheduling)
-      : styling_(styling) { BindStylingTasks(styling, scheduling); }
-  ~StylingTaskBinding() { styling_.SetTaskPort(nullptr, nullptr); }
+  StylingTaskBinding(web_styling::Realm* styling, execution_scheduling::Realm& scheduling)
+      : styling_(styling) {
+    if (styling_) BindStylingTasks(*styling_, scheduling);
+  }
+  ~StylingTaskBinding() {
+    if (styling_) styling_->SetTaskPort(nullptr, nullptr);
+  }
  private:
-  web_styling::Realm& styling_;
+  web_styling::Realm* styling_;
 };
 }

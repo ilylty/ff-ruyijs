@@ -7,7 +7,7 @@ namespace ruyijs {
 enum class PageReference : unsigned { Crypto, Geolocation, ResourceStrategyPrototypes,
                                      ResourceStreamPrototypes, ResourceWritablePrototypes, ResourceTransformPrototype, ResourceTransformConstructor, PlatformBodyFactories, PlatformDecoderStreamPrototype,
                                      PlatformCompressionPrototype, PlatformDecompressionPrototype, MediaImageFactories, ResourceTransportPrototypes,
-                                     Frames, Count };
+                                     Frames, Context, Count };
 bool ReadPageReference(JS::HandleObject page, PageReference, JS::MutableHandleValue);
 bool WritePageReference(JS::HandleObject page, PageReference, JS::HandleValue);
 // The document-ordered child browsing contexts of a Window, for its indexed
@@ -23,4 +23,7 @@ struct PageFrames {
 };
 void SetPageFrames(JS::HandleObject page, PageFrames* frames);
 bool InvalidatePageFrames(JSContext* cx, JS::HandleObject page);
+struct BrowsingContext;
+void SetPageContext(JS::HandleObject page, BrowsingContext* context);
+BrowsingContext* GetPageContext(JSObject* page);
 }

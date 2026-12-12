@@ -1,4 +1,5 @@
 #include "runtime/image_load_ports.h"
+#include "runtime/capabilities.h"
 #include "runtime/browsing_context.h"
 #include "resource_network/async_http.h"
 #include "document_model/realm.h"
@@ -132,6 +133,11 @@ void LoadImage(void* context, const std::string& url, const std::string& referer
       outcome.mime = meta.substr(0, semi);
       if (outcome.mime.empty()) outcome.mime = "text/plain";
     }
+    done(request, outcome);
+    return;
+  }
+  if (CurrentCapabilities().ShouldBlockRequest("image", url)) {
+    document_model::ImageLoadOutcome outcome;
     done(request, outcome);
     return;
   }

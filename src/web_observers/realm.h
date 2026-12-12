@@ -20,6 +20,18 @@ class Realm final {
   // The Scheduling owner's single clock, in milliseconds. Bound next to the
   // microtask port; an unbound realm stamps entries with zero.
   using ClockPort = double (*)(void* context);
+  // Layout measurement and DOMRectReadOnly factory ports bound by the runtime
+  // coordinator so IntersectionObserver and ResizeObserver report live boxes.
+  struct GeometryBox {
+    bool present = false;
+    double border[4] = {};   // x, y, width, height in viewport coordinates
+    double content[4] = {};  // x, y, width, height in viewport coordinates
+    double padding[4] = {};  // top, right, bottom, left
+    double dpr = 1.0;
+  };
+  using MeasurePort = bool (*)(void* context, JS::HandleObject element, GeometryBox* out);
+  using RectPort = bool (*)(void* context, double x, double y, double width, double height,
+                            JS::MutableHandleObject out);
   Realm(JSContext* cx, JS::HandleObject page, PageHelpers& helpers,
         document_model::Realm& document);
   // A Worker realm: no document, only the ReportingObserver interfaces.
@@ -31,6 +43,7 @@ class Realm final {
   bool Install();
   void SetMicrotaskPort(MicrotaskPort port, void* context);
   void SetClockPort(ClockPort port, void* context);
+  void SetGeometryPorts(MeasurePort measure, RectPort rect, void* context);
   // An iframe shares the agent's microtask queue and clock with the frame that
   // created it; its own constructors and prototypes still come from its own
   // Install.

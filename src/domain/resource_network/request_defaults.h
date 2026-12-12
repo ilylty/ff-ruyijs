@@ -110,8 +110,9 @@ inline void AddRequestDefaults(const RequestDefaults& d,RequestHeaders& headers)
   // remove connection-specific fields at their protocol boundary.
   DefaultHeader(headers,"Accept-Encoding","gzip, deflate, br, zstd");
   DefaultHeader(headers,"Connection","keep-alive");
+  const bool topNavigation=d.navigation&&d.initiator!="iframe";
   std::string priority;
-  if (d.navigation) priority="u=0, i";
+  if (topNavigation) priority="u=0, i";
   else if (d.initiator=="beacon") priority="u=6";
   else if (d.initiator=="link") priority="u=2";
   else if (d.initiator=="img") priority="u=4, i";
@@ -125,8 +126,8 @@ inline void AddRequestDefaults(const RequestDefaults& d,RequestHeaders& headers)
     DefaultHeader(headers,"Sec-Fetch-Dest",destination);
     DefaultHeader(headers,"Sec-Fetch-Mode",mode);
     DefaultHeader(headers,"Sec-Fetch-Site",FetchSite(d.source,d.target,d.redirectChain));
-    if(d.navigation&&d.userActivated)DefaultHeader(headers,"Sec-Fetch-User","?1");
-    if(d.credentialed&&!d.navigation&&d.initiator!="beacon"&&!d.topLevel.empty()) {
+    if(topNavigation&&d.userActivated)DefaultHeader(headers,"Sec-Fetch-User","?1");
+    if(d.credentialed&&!topNavigation&&d.initiator!="beacon"&&!d.topLevel.empty()) {
       CookieURL top(d.topLevel);
       if((top.protocol()=="http:"||top.protocol()=="https:")&&CookieSite(top)!=CookieSite(url))
         DefaultHeader(headers,"Sec-Fetch-Storage-Access","none");

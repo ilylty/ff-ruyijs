@@ -134,6 +134,11 @@ void Realm::SetClockPort(ClockPort port, void* context) {
   state_->clock = port;
   state_->clockContext = context;
 }
+void Realm::SetGeometryPorts(MeasurePort measure, RectPort rect, void* context) {
+  state_->measure = measure;
+  state_->rectPort = rect;
+  state_->geometryContext = context;
+}
 void Realm::CopyPortsFrom(const Realm& other) {
   state_->JoinMutationGroup(other.state_->mutationGroup);
   state_->microtask = other.state_->microtask;

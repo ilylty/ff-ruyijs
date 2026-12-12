@@ -27,57 +27,70 @@ bool ReplaceMobileDevice(const std::string& text, std::string* out) {
       *out = DGPU_ARC;
       return true;
     }
-    static const std::regex kIntelHD("Intel.*Graphics( P?([0-9][0-9][0-9]+))?");
-    if (std::regex_search(text, match, kIntelHD)) {
-      if (match.str(1).empty()) {
-        *out = HD_GRAPHICS;
-        return true;
+    // Fast exact match for: "Intel.*Graphics( P?([0-9][0-9][0-9]+))?"
+    const size_t intelPos = text.find("Intel");
+    const size_t gfxPos = (intelPos != std::string::npos) ? text.rfind("Graphics") : std::string::npos;
+    if (gfxPos != std::string::npos && gfxPos >= intelPos + 5) {
+      size_t p = gfxPos + 8;
+      if (p < text.size() && text[p] == ' ') {
+        ++p;
+        if (p < text.size() && text[p] == 'P') ++p;
+        const size_t dstart = p;
+        while (p < text.size() && text[p] >= '0' && text[p] <= '9') ++p;
+        if (p - dstart >= 3) {
+          if (!ParseDigits(text.substr(dstart, p - dstart), 10, &modelNum)) {
+            *out = HD_GRAPHICS_400;
+            return true;
+          }
+          if (modelNum >= 5000) *out = HD_GRAPHICS_400;
+          else if (modelNum >= 1000) *out = HD_GRAPHICS;
+          else *out = HD_GRAPHICS_400;
+          return true;
+        }
       }
-      if (!ParseDigits(match.str(2), 10, &modelNum)) {
-        *out = HD_GRAPHICS_400;
-        return true;
-      }
-      if (modelNum >= 5000) *out = HD_GRAPHICS_400;
-      else if (modelNum >= 1000) *out = HD_GRAPHICS;
-      else *out = HD_GRAPHICS_400;
+      *out = HD_GRAPHICS;
       return true;
     }
     *out = INTEL_945GM;
     return true;
   }
 
-  static const std::regex kAdreno("Adreno.*?([A-Z]?[0-9]-?[0-9]+)");
-  if (std::regex_search(text, match, kAdreno)) {
-    const std::string model = match.str(1);
-    if (model[0] == 'A') {
-      *out = "Adreno (TM) A11";
+  if (Contains(text, "Adreno")) {
+    static const std::regex kAdreno("Adreno.*?([A-Z]?[0-9]-?[0-9]+)");
+    if (std::regex_search(text, match, kAdreno)) {
+      const std::string model = match.str(1);
+      if (model[0] == 'A') {
+        *out = "Adreno (TM) A11";
+        return true;
+      }
+      if (model[0] == 'X') {
+        *out = "Adreno (TM) X1-45";
+        return true;
+      }
+      if (!ParseDigits(model, 10, &modelNum)) {
+        *out = "Adreno (TM) 225";
+        return true;
+      }
+      if (modelNum >= 600) *out = "Adreno (TM) 650";
+      else if (modelNum >= 500) *out = "Adreno (TM) 540";
+      else if (modelNum >= 400) *out = "Adreno (TM) 430";
+      else if (modelNum >= 300) *out = "Adreno (TM) 330";
+      else *out = "Adreno (TM) 225";
       return true;
     }
-    if (model[0] == 'X') {
-      *out = "Adreno (TM) X1-45";
-      return true;
-    }
-    if (!ParseDigits(model, 10, &modelNum)) {
-      *out = "Adreno (TM) 225";
-      return true;
-    }
-    if (modelNum >= 600) *out = "Adreno (TM) 650";
-    else if (modelNum >= 500) *out = "Adreno (TM) 540";
-    else if (modelNum >= 400) *out = "Adreno (TM) 430";
-    else if (modelNum >= 300) *out = "Adreno (TM) 330";
-    else *out = "Adreno (TM) 225";
-    return true;
   }
 
-  static const std::regex kMali("Mali.*?([0-9][0-9]+)");
-  if (std::regex_search(text, match, kMali) &&
-      ParseDigits(match.str(1), 10, &modelNum)) {
-    if (modelNum >= 800) *out = "Mali-T880";
-    else if (modelNum >= 700) *out = "Mali-T760";
-    else if (modelNum >= 600) *out = "Mali-T628";
-    else if (modelNum >= 400) *out = "Mali-400 MP";
-    else *out = "Mali-G51";
-    return true;
+  if (Contains(text, "Mali")) {
+    static const std::regex kMali("Mali.*?([0-9][0-9]+)");
+    if (std::regex_search(text, match, kMali) &&
+        ParseDigits(match.str(1), 10, &modelNum)) {
+      if (modelNum >= 800) *out = "Mali-T880";
+      else if (modelNum >= 700) *out = "Mali-T760";
+      else if (modelNum >= 600) *out = "Mali-T628";
+      else if (modelNum >= 400) *out = "Mali-400 MP";
+      else *out = "Mali-G51";
+      return true;
+    }
   }
 
   if (Contains(text, "PowerVR")) {

@@ -28,6 +28,16 @@ void Realm::SetExceptionPort(bool (*port)(void*, const char*, const char*), void
   state_->exception = port; state_->exceptionContext = context;
 }
 JSObject* Realm::ReadOnlyRectPrototype() const { return state_->faces[RectReadOnly].prototype; }
+bool Realm::NewReadOnlyRect(double x, double y, double width, double height,
+                            JS::MutableHandleObject out) {
+  State& s = *state_;
+  JSAutoRealm realm(s.cx, s.kit.page);
+  double box[4] = {x, y, width, height};
+  JS::RootedValue val(s.cx);
+  if (!NewValue(s, RectReadOnly, box, nullptr, &val) || !val.isObject()) return false;
+  out.set(&val.toObject());
+  return true;
+}
 bool Realm::InstallWorkerValues() {
   state_->worker = true;
   return InstallValues();

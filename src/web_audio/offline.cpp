@@ -80,6 +80,7 @@ bool StartRendering(JSContext* cx, unsigned argc, JS::Value* vp) {
       return state->kit.RejectWith(reason, args.rval());
     }
     JS::SetReservedSlot(self, kContextRenderingSlot, JS::TrueValue());
+    JS::SetReservedSlot(self, kContextStateSlot, JS::Int32Value(kRunningState));
   }
   JS::RootedObject buffer(cx, NewBuffer(*state,
       JS::GetReservedSlot(self, kContextChannelsSlot).toInt32(),

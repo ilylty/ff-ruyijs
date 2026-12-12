@@ -67,6 +67,7 @@ class Realm final {
   bool InstallValues();
   bool InstallWorkerValues();
   JSObject* ReadOnlyRectPrototype() const;
+  bool NewReadOnlyRect(double x, double y, double width, double height, JS::MutableHandleObject out);
   void SetExceptionPort(bool (*)(void*, const char*, const char*), void*);
   bool MatrixFrom2D(const double components[6], JS::MutableHandleObject);
   // Range.getClientRects/getBoundingClientRect: the port lists the elements the

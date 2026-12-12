@@ -7,10 +7,16 @@
 #ifndef RUYIJS_RUNTIME_BINDING_ORDER_H
 #define RUYIJS_RUNTIME_BINDING_ORDER_H
 #include <cstddef>
+#include "js/Id.h"
 #include "js/RootingAPI.h"
 
 namespace ruyijs {
+bool ApplyOwnKeyOrder(JSContext* cx, JS::HandleObject target,
+                      JS::HandleIdVector keys, const size_t* desired, size_t nkeys);
 bool OrderOwnKeys(JSContext* cx, JS::HandleObject target, const char* const* order, size_t count);
+// Order a single interface prototype by interface name (used by lazy domain
+// materialization as well as the full realm pass).
+bool OrderInterfacePrototype(JSContext* cx, JS::HandleObject prototype, const char* ifaceName);
 // Every interface prototype reachable from the global's own interface objects,
 // in the donor bindings' member order (binding_order_table.cpp). Run once per
 // realm after all owners installed.

@@ -199,21 +199,30 @@ const std::string& EnsureSerializedComputed(State& state, JS::HandleObject eleme
 static bool CachedComputedView(State& state, JS::HandleObject element,
                                JS::MutableHandleObject view) {
   JSContext* cx = state.cx;
-  JS::RootedObject map(cx, state.computedBlocks.views);
-  if (!map) return true;
-  JS::RootedValue key(cx, JS::ObjectValue(*element)), value(cx);
-  if (!JS_WrapValue(cx, &key)) return false;
-  if (!JS::GetWeakMapEntry(cx, map, key, &value)) return false;
-  if (value.isObject()) { view.set(&value.toObject()); return true; }
+  JS::RootedObject found(cx);
+  {
+    JSAutoRealm realm(cx, state.page);
+    JS::RootedObject map(cx, state.computedBlocks.views);
+    if (!map) return true;
+    JS::RootedValue key(cx, JS::ObjectValue(*element)), value(cx);
+    if (!JS_WrapValue(cx, &key)) return false;
+    if (!JS::GetWeakMapEntry(cx, map, key, &value)) return false;
+    if (value.isObject()) found.set(&value.toObject());
+  }
+  if (found) {
+    if (!JS_WrapObject(cx, &found)) return false;
+    view.set(found);
+  }
   return true;
 }
 
 static bool CacheComputedView(State& state, JS::HandleObject element, JS::HandleObject view) {
   JSContext* cx = state.cx;
+  JSAutoRealm realm(cx, state.page);
   JS::RootedObject map(cx, state.computedBlocks.views);
   if (!map) return true;
   JS::RootedValue key(cx, JS::ObjectValue(*element)), value(cx, JS::ObjectValue(*view));
-  if (!JS_WrapValue(cx, &key)) return false;
+  if (!JS_WrapValue(cx, &key) || !JS_WrapValue(cx, &value)) return false;
   return JS::SetWeakMapEntry(cx, map, key, value);
 }
 

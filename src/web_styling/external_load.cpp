@@ -31,7 +31,10 @@ void Arrived(JSContext* cx, JS::HandleObject task, StyleLoadResult&& response) {
   State& state=SheetOwnerOf(sheet);
   SheetDataOf(sheet).arrived=std::make_shared<StyleLoadResult>(std::move(response));
   JSAutoRealm realm(cx,state.page);
-  if (!state.postTask || !state.postTask(state.taskContext,task)) JS_ClearPendingException(cx);
+  if (!state.postTask || !state.postTask(state.taskContext,task)) {
+    JS_ClearPendingException(cx);
+    CancelExternalSheet(sheet);
+  }
 }
 bool Task(JSContext* cx, unsigned argc, JS::Value* vp) {
   auto args=JS::CallArgsFromVp(argc,vp);
@@ -43,7 +46,7 @@ bool Task(JSContext* cx, unsigned argc, JS::Value* vp) {
   State& state=SheetOwnerOf(sheet);
   JSAutoRealm realm(cx,state.page);
   auto& cache=SheetDataOf(sheet);
-  if (!RefreshSheetSource(cx,sheet)) return false;
+  if (!RefreshSheetSource(cx,sheet)) { CancelExternalSheet(sheet); return false; }
   if (cache.retired || !state.loadPort) { CancelExternalSheet(sheet); return true; }
   if (!cache.resource) {
     StyleLoadRequest request{cache.href,cache.documentURL,cache.origin,cache.hasCors};
@@ -78,7 +81,7 @@ bool Task(JSContext* cx, unsigned argc, JS::Value* vp) {
     cache.resource=resource;state.externalResources.Put(resource);
   }
   cache.originClean=cache.resource->originClean;
-  if (!cache.ready && !ReplaceRuleRows(cx,sheet,cache.resource->text)) return false;
+  if (!cache.ready && !ReplaceRuleRows(cx,sheet,cache.resource->text)) { CancelExternalSheet(sheet); return false; }
   cache.ready=true;cache.loadDelivered=true;
   CancelExternalSheet(sheet);
   JS::RootedValue node(cx,JS::GetReservedSlot(sheet,SheetOwnerNode));

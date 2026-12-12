@@ -81,12 +81,38 @@ bool IsUnrenderedRawText(State& state, NodeKey key) {
   return IsUnrenderedRawTextElement(snap);
 }
 
-// Rendered-text walk for innerText: identical to Model::TextContent except that
-// non-rendered raw-text subtrees contribute nothing.
-bool RenderedText(State& state, NodeKey key, bool, DomString* out) {
+// HTML § innerText getter step 1 (Firefox nsGenericHTMLElement::GetInnerText):
+// if `this` is not being rendered (disconnected, inside an unrendered raw-text
+// element such as <style>/<script>/<noscript>/<head>/<template>, or has no CSS
+// box due to display:none on itself or an ancestor), innerText falls back to
+// descendant textContent.
+bool IsElementRendered(State& state, JS::HandleObject element, NodeKey key, bool* rendered) {
+  *rendered = false;
   NodeSnapshot snap;
   if (!state.Check(state.model.Inspect(key, &snap))) return false;
-  if (IsUnrenderedRawTextElement(snap)) return true;
+  if (!snap.is_connected || !Same(snap.composed_root, state.main)) return true;
+  for (NodeKey cur = key; cur.node;) {
+    NodeSnapshot curSnap;
+    if (!state.Check(state.model.Inspect(cur, &curSnap))) return false;
+    if (IsUnrenderedRawTextElement(curSnap)) return true;
+    cur = curSnap.parent.node ? curSnap.parent : curSnap.shadow_host;
+  }
+  if (state.offsetGeometry && element) {
+    OffsetGeometry geometry;
+    if (!state.offsetGeometry(state.offsetGeometryContext, element, &geometry)) return false;
+    *rendered = geometry.present;
+    return true;
+  }
+  *rendered = true;
+  return true;
+}
+
+// Rendered-text walk for innerText: identical to Model::TextContent except that
+// non-rendered raw-text subtrees contribute nothing.
+bool RenderedText(State& state, NodeKey key, bool root, DomString* out) {
+  NodeSnapshot snap;
+  if (!state.Check(state.model.Inspect(key, &snap))) return false;
+  if (!root && IsUnrenderedRawTextElement(snap)) return true;
   if (snap.kind == NodeKind::Text && snap.node_value) out->append(*snap.node_value);
   for (NodeKey child = snap.first_child; child.node;) {
     NodeSnapshot next;
@@ -167,6 +193,14 @@ bool ReflectedGet(JSContext* cx, unsigned argc, JS::Value* vp) {
   State& state = *entry->owner;
   if (prop >= OffsetWidth) return OffsetGet(cx, args, prop, entry);
   if (prop == InnerText) {
+    JS::RootedObject element(cx, &args.thisv().toObject());
+    bool rendered = false;
+    if (!IsElementRendered(state, element, entry->key, &rendered)) return false;
+    if (!rendered) {
+      std::optional<DomString> content;
+      if (!state.Check(state.model.TextContent(entry->key, &content))) return false;
+      return Value(cx, content ? DomStringView(*content) : DomStringView(), args.rval());
+    }
     DomString text;
     if (!RenderedText(state, entry->key, true, &text)) return false;
     return Value(cx, DomStringView(text), args.rval());

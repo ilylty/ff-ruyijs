@@ -32,8 +32,9 @@ class Engine:
     A crash of the engine process ends all of its sessions.
     """
 
-    def __init__(self, shell=None, timeout=10.0, *, max_helpers=0, prewarm=1):
+    def __init__(self, shell=None, timeout=10.0, *, max_helpers=0, prewarm=1, profile=None):
         from ._context import exit_detail, pipe_broken, process_environment, resolve_shell, start_shell
+        from ._capabilities import encode_profile
         if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout must be a finite positive number")
         if isinstance(max_helpers, bool) or not isinstance(max_helpers, int) or max_helpers < 0:
@@ -41,6 +42,7 @@ class Engine:
         _check_prewarm(prewarm)
         self.timeout = float(timeout)
         self.prewarm = prewarm
+        self.default_profile = encode_profile(profile) if profile is not None else ""
         self._lock, self._next_id = threading.Lock(), 0
         self._contexts = weakref.WeakSet()
         self._closed, self._pipe, self._process, self._stderr = True, None, None, None
@@ -86,14 +88,15 @@ class Engine:
         return self._control("status")
 
     def _open(self, context, pipe_name, mode, proxy, tls, network, prewarm, http_timeout="",
-              http_read_timeout=""):
+              http_read_timeout="", profile=""):
         if network is not None and (not isinstance(network, str) or not network or "\0" in network):
             raise ValueError("network must be a nonempty string without NUL, or None")
         prewarm = self.prewarm if prewarm is None else prewarm
         _check_prewarm(prewarm)
+        effective_profile = profile or self.default_profile
         reply = self._control("open", pipe=pipe_name, mode=mode, proxy=proxy, tls=tls,
                               network=network or "", prewarm=prewarm, httpTimeout=http_timeout,
-                              httpReadTimeout=http_read_timeout)
+                              httpReadTimeout=http_read_timeout, profile=effective_profile)
         self._contexts.add(context)
         return int(reply["session"])
 

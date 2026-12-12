@@ -7,8 +7,33 @@
 #include "js/RealmOptions.h"
 #include "js/String.h"
 #include "js/ValueArray.h"
+#include <mutex>
+#include <unordered_map>
 
 namespace ruyijs::browser_environment {
+namespace {
+struct LocaleCache {
+  std::mutex mutex;
+  std::unordered_map<std::string, std::string> locales;
+  std::unordered_map<std::string, std::string> timezones;
+
+  LocaleCache() {
+    // Invariant canonical IANA identifiers (avoid cold-initializing Intl on
+    // the default baseline profile). Any other string validates via Intl once
+    // and is cached for subsequent sessions in this process.
+    for (const char* tz : {"UTC", "Asia/Shanghai", "America/New_York",
+                           "America/Los_Angeles", "Europe/London", "Asia/Tokyo"}) {
+      timezones.emplace(tz, tz);
+    }
+  }
+};
+
+LocaleCache& ValidationCache() {
+  static LocaleCache cache;
+  return cache;
+}
+}  // namespace
+
 static bool CanonicalLocale(JSContext* cx, JS::HandleObject intl, std::string* value) {
   JS::RootedString source(cx, JS_NewStringCopyUTF8N(cx,
       JS::UTF8Chars(value->data(), value->size())));
@@ -64,6 +89,32 @@ static bool CanonicalTimezone(JSContext* cx, JS::HandleValue constructor, std::s
 }
 bool State::ValidateLocale(std::vector<Change>* changes) {
   if (!controller) return Error(cx, "Locale validation realm is missing");
+  // Fast check: resolve Intl in the controller realm only on cache miss.
+  bool needIntl = false;
+  auto& cache = ValidationCache();
+  for (auto& change : *changes) {
+    bool locale = change.kind == Kind::Locale && change.field == 1 && !change.value.text.empty();
+    bool timezone = change.kind == Kind::Locale && change.field == 0;
+    if (!locale && !timezone) continue;
+    auto& text = change.value.text;
+    if (text.size() > 255 || text.find('\0') != std::string::npos)
+      return Error(cx, "Locale or timezone identifier is invalid", JSEXN_RANGEERR);
+    bool hit = false;
+    {
+      std::lock_guard<std::mutex> lock(cache.mutex);
+      const auto& map = locale ? cache.locales : cache.timezones;
+      if (auto it = map.find(text); it != map.end()) {
+        text = it->second;
+        hit = true;
+      }
+    }
+    if (!hit) {
+      needIntl = true;
+      break;
+    }
+  }
+  if (!needIntl) return true;
+
   JSAutoRealm realm(cx, controller);
   JS::RootedValue intlValue(cx), constructor(cx);
   if (!JS_GetProperty(cx, controller, "Intl", &intlValue)) return false;
@@ -77,8 +128,22 @@ bool State::ValidateLocale(std::vector<Change>* changes) {
     auto& text = change.value.text;
     if (text.size() > 255 || text.find('\0') != std::string::npos)
       return Error(cx, "Locale or timezone identifier is invalid", JSEXN_RANGEERR);
+    {
+      std::lock_guard<std::mutex> lock(cache.mutex);
+      const auto& map = locale ? cache.locales : cache.timezones;
+      if (auto it = map.find(text); it != map.end()) {
+        text = it->second;
+        continue;
+      }
+    }
+    const std::string raw = text;
     if (locale && !CanonicalLocale(cx, intl, &text)) return false;
     if (timezone && !CanonicalTimezone(cx, constructor, &text)) return false;
+    {
+      std::lock_guard<std::mutex> lock(cache.mutex);
+      auto& map = locale ? cache.locales : cache.timezones;
+      if (map.size() < 4096) map.emplace(raw, text);
+    }
   }
   return true;
 }

@@ -6,6 +6,7 @@
 // still executes scripts in document order and falls back to the synchronous
 // fetch on a miss, so behavior never depends on a preload completing.
 #include "runtime/page_load.h"
+#include "runtime/capabilities.h"
 #include "runtime/runtime.h"
 #include "browser_environment/environment.h"
 #include "resource_network/async_http.h"
@@ -84,6 +85,7 @@ void PageLoad::FinishPreload(void* target, resource_network::AsyncHttpResult&& r
 }
 bool PageLoad::StartPreload(const std::string& url, resource_network::Realm* frame) {
   if (!transport_) return false;
+  if (CurrentCapabilities().ShouldBlockRequest("script", url)) return false;
   const std::string key = frame ? PreloadKey(frame->Resources(), url) : url;
   if (preloads_.count(key)) return false;
   std::shared_ptr<Preload> slot = std::make_shared<Preload>();

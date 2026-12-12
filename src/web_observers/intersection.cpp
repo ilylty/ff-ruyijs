@@ -243,7 +243,8 @@ namespace {
 // Builds the entry array the callback or takeRecords hands out. A target whose
 // identity no longer resolves drops its slot, exactly like a vanished record
 // node in the MutationObserver delivery path.
-bool BuildEntries(State& state, std::vector<NodeKey>* queued, JS::MutableHandleObject result) {
+bool BuildEntries(State& state, const Intersection& observer, std::vector<NodeKey>* queued,
+                  JS::MutableHandleObject result) {
   JS::RootedObject array(state.cx, JS::NewArrayObject(state.cx, queued->size()));
   if (!array) return false;
   uint32_t index = 0;
@@ -252,7 +253,7 @@ bool BuildEntries(State& state, std::vector<NodeKey>* queued, JS::MutableHandleO
     if (!state.Resolve(key, &target)) return false;
     if (!target) continue;
     JS::RootedObject entry(state.cx);
-    if (!state.BuildIntersectionEntry(target, &entry)) return false;
+    if (!state.BuildIntersectionEntry(observer, target, &entry)) return false;
     JS::RootedValue item(state.cx, JS::ObjectValue(*entry));
     if (!JS_DefineElement(state.cx, array, index++, item, JSPROP_ENUMERATE)) return false;
   }
@@ -329,7 +330,7 @@ bool IntersectionTakeRecords(JSContext* cx, unsigned argc, JS::Value* vp) {
   batch.swap(observer->queued);
   observer->scheduled = false;  // The queued microtask now has nothing to send.
   JS::RootedObject entries(cx);
-  if (!BuildEntries(*observer->owner, &batch, &entries)) return false;
+  if (!BuildEntries(*observer->owner, *observer, &batch, &entries)) return false;
   args.rval().setObject(*entries);
   return true;
 }
@@ -362,11 +363,77 @@ Intersection* State::NewIntersection(JS::HandleObject object, JS::HandleObject c
   return added;
 }
 
-bool State::BuildIntersectionEntry(JS::HandleObject target, JS::MutableHandleObject result) {
-  double width = 0, height = 0;
+bool State::BuildIntersectionEntry(const Intersection& observer, JS::HandleObject target,
+                                   JS::MutableHandleObject result) {
+  double rx = 0, ry = 0, rw = 0, rh = 0;
+  bool rootPresent = true;
+  if (observer.root.node) {
+    JS::RootedObject rootObj(cx);
+    if (!Resolve(observer.root, &rootObj)) return false;
+    JS::RootedValue rv(cx, rootObj ? JS::ObjectValue(*rootObj) : JS::NullValue());
+    if (rootObj && IsElement(rv) && measure) {
+      Realm::GeometryBox rootBox;
+      if (!measure(geometryContext, rootObj, &rootBox)) return false;
+      rootPresent = rootBox.present;
+      if (rootPresent) {
+        rx = rootBox.border[0]; ry = rootBox.border[1];
+        rw = rootBox.border[2]; rh = rootBox.border[3];
+      }
+    } else {
+      if (!Viewport(&rw, &rh)) return false;
+    }
+  } else {
+    if (!Viewport(&rw, &rh)) return false;
+  }
+
+  // Apply rootMargin (px or % relative to root box dimensions) per W3C spec.
+  double mTop = 0, mRight = 0, mBottom = 0, mLeft = 0;
+  if (!observer.rootMargin.empty()) {
+    Margin m;
+    if (ParseMargin(observer.rootMargin, &m)) {
+      mTop = m.percent_top ? (m.top * rh / 100.0) : m.top;
+      mRight = m.percent_right ? (m.right * rw / 100.0) : m.right;
+      mBottom = m.percent_bottom ? (m.bottom * rh / 100.0) : m.bottom;
+      mLeft = m.percent_left ? (m.left * rw / 100.0) : m.left;
+    }
+  }
+  const double rootLeft = rx - mLeft;
+  const double rootTop = ry - mTop;
+  const double rootRight = rx + rw + mRight;
+  const double rootBottom = ry + rh + mBottom;
+  const double rootWidth = std::max(0.0, rootRight - rootLeft);
+  const double rootHeight = std::max(0.0, rootBottom - rootTop);
+
+  Realm::GeometryBox box;
+  if (measure) {
+    if (!measure(geometryContext, target, &box)) return false;
+  }
+
+  double bx = 0, by = 0, bw = 0, bh = 0;
+  double ix = 0, iy = 0, iw = 0, ih = 0;
+  bool isIntersecting = false;
+  double ratio = 0.0;
+  if (box.present) {
+    bx = box.border[0]; by = box.border[1];
+    bw = std::max(0.0, box.border[2]); bh = std::max(0.0, box.border[3]);
+    if (rootPresent) {
+      const double x1 = std::max(bx, rootLeft);
+      const double y1 = std::max(by, rootTop);
+      const double x2 = std::min(bx + bw, rootRight);
+      const double y2 = std::min(by + bh, rootBottom);
+      if (x2 >= x1 && y2 >= y1) {
+        isIntersecting = true;
+        ix = x1; iy = y1; iw = x2 - x1; ih = y2 - y1;
+        const double area = bw * bh;
+        ratio = area > 0.0 ? std::clamp((iw * ih) / area, 0.0, 1.0) : 1.0;
+      }
+    }
+  }
+
   JS::RootedObject bounding(cx), intersection(cx), root_bounds(cx);
-  if (!Viewport(&width, &height) || !Rect(0, 0, 0, 0, &bounding) ||
-      !Rect(0, 0, 0, 0, &intersection) || !Rect(0, 0, width, height, &root_bounds))
+  if (!Rect(bx, by, bw, bh, &bounding) ||
+      !Rect(ix, iy, iw, ih, &intersection) ||
+      !Rect(rootLeft, rootTop, rootWidth, rootHeight, &root_bounds))
     return false;
   JS::RootedObject object(
       cx, JS_NewObjectWithGivenProto(cx, &kIntersectionEntryClass, intersectionEntryPrototype));
@@ -375,8 +442,8 @@ bool State::BuildIntersectionEntry(JS::HandleObject target, JS::MutableHandleObj
   JS::SetReservedSlot(object, 1, JS::ObjectValue(*root_bounds));
   JS::SetReservedSlot(object, 2, JS::ObjectValue(*bounding));
   JS::SetReservedSlot(object, 3, JS::ObjectValue(*intersection));
-  JS::SetReservedSlot(object, 4, JS::BooleanValue(false));
-  JS::SetReservedSlot(object, 5, JS::NumberValue(0));
+  JS::SetReservedSlot(object, 4, JS::BooleanValue(isIntersecting));
+  JS::SetReservedSlot(object, 5, JS::NumberValue(ratio));
   JS::SetReservedSlot(object, 6, JS::ObjectValue(*target));
   if (!helpers->Object("IntersectionObserverEntry", object)) return false;
   result.set(object);
@@ -391,7 +458,7 @@ void State::DeliverIntersections() {
     std::vector<NodeKey> batch;
     batch.swap(observer->queued);
     JS::RootedObject entries(cx);
-    if (!BuildEntries(*this, &batch, &entries)) {
+    if (!BuildEntries(*this, *observer, &batch, &entries)) {
       CaptureOperationFailure(cx);
       JS_ClearPendingException(cx);
       continue;

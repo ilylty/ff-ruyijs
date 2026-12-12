@@ -20,6 +20,7 @@ struct SessionOptions {
   std::string rpc;
   bool debug = false;
   std::string environment;
+  std::string profile;
   // Necko helpers started in the background for the session's partition.
   // Linux and macOS start them on the first request. Two idle interpreters are
   // most of a Context's memory, and on those platforms they are their own

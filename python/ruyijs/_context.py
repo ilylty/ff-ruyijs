@@ -14,6 +14,7 @@ from collections import deque
 
 from ._pipe import MAX_FRAME, Pipe
 from ._callbacks import Callbacks
+from ._capabilities import encode_profile
 from ._environment import EnvironmentControl
 from ._scheduling import SchedulingControl
 from ._random import RandomControl
@@ -207,7 +208,7 @@ def exit_detail(process, stderr):
             pass
     detail = f"ruyijs process exited (code {exit_code})"
     if stderr_tail:
-        detail += ": " + stderr_tail[-2000:]
+        detail += ": " + stderr_tail[-4000:]
     return detail
 
 
@@ -252,8 +253,7 @@ class Context(EnvironmentControl, SchedulingControl, RandomControl, ResourceCont
     requests: ``http://`` or ``https://``, or on Windows and Linux also
     ``socks5://``, ``socks5h://``, ``socks4://`` or ``socks4a://``, each with an
     optional percent-encoded ``user:pass@``. None or an empty string uses direct
-    connections. It does not
-    alter the host environment or other contexts.
+    connections. Neither alters the host environment or other contexts.
     ``tls`` selects the Firefox release (100-160, e.g. ``"120"`` or ``120``)
     whose TLS ClientHello, HTTP/2 settings and HTTP/3 priorities this context's
     Necko transport sends. None keeps Firefox 160 (or NECKO_FIREFOX if set).
@@ -279,7 +279,9 @@ class Context(EnvironmentControl, SchedulingControl, RandomControl, ResourceCont
 
     def __init__(self, shell=None, timeout=10.0, environment=None, mode="default", proxy=None,
                  tls=None, *, engine=None, network=None, prewarm=None, http_timeout=None,
-                 http_read_timeout=None):
+                 http_read_timeout=None, profile=None, capabilities=None,
+                 block_resources=None, block_urls=None, allow_urls=None,
+                 allow_only=None, skip_prototype_ordering=None, max_heap_mb=None):
         if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout must be a finite positive number")
         self.timeout = float(timeout)
@@ -290,6 +292,16 @@ class Context(EnvironmentControl, SchedulingControl, RandomControl, ResourceCont
         if proxy and any(c in proxy for c in "\x00\r\n"):
             raise ValueError("proxy URL contains invalid characters")
         tls_version = _tls_version(tls)
+        profile_spec = encode_profile(
+            profile,
+            capabilities=capabilities,
+            block_resources=block_resources,
+            block_urls=block_urls,
+            allow_urls=allow_urls,
+            allow_only=allow_only,
+            skip_prototype_ordering=skip_prototype_ordering,
+            max_heap_mb=max_heap_mb,
+        )
         http_limits = {"RUYIJS_HTTP_TIMEOUT": _http_seconds("http_timeout", http_timeout),
                        "RUYIJS_HTTP_READ_TIMEOUT": _http_seconds("http_read_timeout", http_read_timeout)}
         if engine is None:
@@ -314,7 +326,8 @@ class Context(EnvironmentControl, SchedulingControl, RandomControl, ResourceCont
                 self._session = engine._open(self, self._pipe.name, mode, proxy or "",
                                              tls_version or "", network, prewarm,
                                              http_limits["RUYIJS_HTTP_TIMEOUT"] or "",
-                                             http_limits["RUYIJS_HTTP_READ_TIMEOUT"] or "")
+                                             http_limits["RUYIJS_HTTP_READ_TIMEOUT"] or "",
+                                             profile_spec)
                 self._pipe.connect(time.monotonic() + self.timeout)
                 self._closed = False
                 if environment is not None:
@@ -337,8 +350,11 @@ class Context(EnvironmentControl, SchedulingControl, RandomControl, ResourceCont
         try:
             self._pipe = Pipe()
             self._stderr = tempfile.TemporaryFile()
+            shell_args = ["--ruyijs-rpc", self._pipe.name, "--ruyijs-mode", mode]
+            if profile_spec:
+                shell_args += ["--ruyijs-profile", profile_spec]
             self._process = start_shell(
-                self.shell, ["--ruyijs-rpc", self._pipe.name, "--ruyijs-mode", mode],
+                self.shell, shell_args,
                 child_environment, self._stderr)
             self._pipe.connect(time.monotonic() + self.timeout)
             self._closed = False
@@ -418,7 +434,11 @@ class Context(EnvironmentControl, SchedulingControl, RandomControl, ResourceCont
             raise JSError(error["name"], error["message"], error["stack"])
         except JSError:
             raise
-        except BaseException:
+        except BaseException as error:
+            if pipe_broken(error):
+                detail = exit_detail(self._process, self._stderr)
+                self._dispose()
+                raise BrokenPipeError(detail) from error
             self._dispose()
             raise
 

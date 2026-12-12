@@ -11,6 +11,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -311,6 +312,7 @@ struct State {
   // Set by a wrapper finalizer; the next safe point reclaims the records.
   bool reclaimPending = false;
   std::unique_ptr<Interface> interfaces;
+  std::unordered_map<std::string_view, Interface*> interfaceIndex;
   // Live collection objects. Records are rebuilt from the owner
   // revision, never from a second tree or a JS-side value cache.
   std::unique_ptr<Collection> collections;

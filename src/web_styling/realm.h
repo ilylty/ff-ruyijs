@@ -75,6 +75,7 @@ class Realm final {
   void SetExceptionPort(bool (*port)(void*, const char*, const char*), void* context);
   // The geometry owner's used boxes for getComputedStyle resolved values.
   void SetUsedBoxPort(bool (*port)(void*, JS::HandleObject, UsedBox*, bool*), void* context);
+  void SetEventTargetPort(bool (*attach)(void*, JS::HandleObject), void* context);
   void SetTaskPort(bool (*port)(void*, JS::HandleObject), void* context);
  private:
   std::unique_ptr<State> state_;

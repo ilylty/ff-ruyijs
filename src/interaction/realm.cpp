@@ -158,7 +158,7 @@ bool Realm::InstallDerived(bool touch_enabled) {
   if (!InstallDerivedEvents(*state_, touch_enabled, Exposure::Window) || !InstallCloseWatcher(*state_)) return false;
   JS::RootedObject page(state_->cx, state_->page);
   for (const char* name : {"MIDIConnectionEvent", "MIDIMessageEvent", "CookieChangeEvent",
-                           "DocumentPictureInPictureEvent"})
+                           "DocumentPictureInPictureEvent", "GPUUncapturedErrorEvent"})
     if (!state_->secure.Add(page, name)) return false;
   return true;
 }

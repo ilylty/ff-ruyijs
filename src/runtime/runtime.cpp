@@ -1,3 +1,6 @@
+#include "runtime/perf_trace.h"
+#include "runtime/crash_diag.h"
+#include "runtime/capabilities.h"
 #include "runtime/user_activation_ports.h"
 #include "runtime/secure_exposure.h"
 #include "runtime/runtime_internal.h"
@@ -75,6 +78,7 @@ bool Reply(JSContext* cx, JS::HandleObject codec, JS::HandleValue id,
 
 bool Run(JSContext* cx, js::cli::OptionParser* options, Checkpoint checkpoint,
          const SessionThreads& threads) {
+  InstallCrashDiagnostics();
   SessionOptions session;
   if (!options->getMultiStringOption('m').empty() ||
       !options->getMultiStringOption('p').empty() ||
@@ -98,6 +102,8 @@ bool Run(JSContext* cx, js::cli::OptionParser* options, Checkpoint checkpoint,
   session.debug = mode && !strcmp(mode, "debug");
   if (const char* profile = options->getStringOption("ruyijs-environment"))
     session.environment = profile;
+  if (const char* capProfile = options->getStringOption("ruyijs-profile"))
+    session.profile = capProfile;
   if (options->getStringOption("ruyijs-host")) session.host = &threads;
   return RunSession(cx, session, options, checkpoint);
 }
@@ -156,8 +162,27 @@ bool RunSession(JSContext* cx, const SessionOptions& session, js::cli::OptionPar
   // optimization with no observable surface; JS::GCOptions::Shrink keeps the
   // cache purge and chunk decommit semantics that "collect" promises.
   JS_SetGCParameter(cx, JSGC_COMPACTING_ENABLED, 0);
+  CapabilityProfile capabilities;
+  {
+    std::string capError;
+    if (!ParseCapabilityProfile(session.profile, &capabilities, &capError)) {
+      JS_ReportErrorUTF8(cx, "%s", capError.c_str());
+      return false;
+    }
+  }
+  ScopedCapabilities capabilitiesScope(capabilities);
+  ResetSessionDomainUsage();
+  // Raise the SpiderMonkey GC heap ceiling from the shell's 32 MiB default to
+  // 256 MiB (or the caller's max_heap_mb) so multi-iframe / large-DOM pages do
+  // not hit premature OOM; memory is still committed lazily on demand.
+  const uint32_t maxHeapBytes =
+      capabilities.maxHeapMB ? (capabilities.maxHeapMB * 1024u * 1024u)
+                             : (256u * 1024u * 1024u);
+  JS_SetGCParameter(cx, JSGC_MAX_BYTES, maxHeapBytes);
   // Firefox's initial font-family is the locale group's default generic.
-  ruyijs::domain::styling::CssSetInitialFontFamily(web_geometry::DefaultGenericFamily());
+  if (capabilities.Enabled(DomainId::Geometry) || capabilities.Enabled(DomainId::Styling)) {
+    ruyijs::domain::styling::CssSetInitialFontFamily(web_geometry::DefaultGenericFamily());
+  }
   ExceptionCapture errors(cx);
   JS::RootedObject page(cx), codec(cx);
   // The asynchronous HTTP owner outlives every realm whose image port names it;
@@ -197,11 +222,17 @@ bool RunSession(JSContext* cx, const SessionOptions& session, js::cli::OptionPar
       saved.restore();
     }
   } drain{cx, checkpoint};
-  page = CreatePage(cx);
+  {
+    PerfScope s("CreatePage");
+    page = CreatePage(cx);
+  }
   if (!page || !InitCodec(cx, &codec)) return false;
   main = std::make_unique<BrowsingContext>(cx, page);
   frames = std::make_unique<Frames>(cx);
-  if (!main->Begin()) return false;
+  {
+    PerfScope s("main->Begin");
+    if (!main->Begin()) return false;
+  }
   EnvironmentControl control(cx, *main->environment);
   if (!session.environment.empty() && !control.File(session.environment.c_str())) return false;
   if (!main->Finish(*frames)) return false;
@@ -230,28 +261,39 @@ bool RunSession(JSContext* cx, const SessionOptions& session, js::cli::OptionPar
       frames.SetTopLevel(nullptr);
     }
   } activationPorts{*main, *frames, *top};
-  BindWorkerTasks(*main->workers, *scheduling);
+  main->scheduling = scheduling.get();
+  if (main->workers) BindWorkerTasks(*main->workers, *scheduling);
   struct WorkerTaskBinding {
-    web_workers::Realm& workers;
+    BrowsingContext& main;
     ~WorkerTaskBinding() {
-      workers.Stop(); workers.SetTaskPort(nullptr, nullptr); workers.SetLogicalClockPort(nullptr, nullptr);
+      if (main.workers) {
+        main.workers->Stop();
+        main.workers->SetTaskPort(nullptr, nullptr);
+        main.workers->SetLogicalClockPort(nullptr, nullptr);
+      }
     }
-  } workerTaskBinding{*main->workers};
+  } workerTaskBinding{*main};
   struct IndexedDBTaskPort {
-    web_indexeddb::Realm& realm;
-    ~IndexedDBTaskPort() { realm.SetTaskPort(nullptr, nullptr); }
-  } indexedDBTaskPort{*main->indexeddb};
-  main->indexeddb->SetTaskPort([](void* context, JS::HandleObject callback) {
-    return static_cast<execution_scheduling::Realm*>(context)->PostTask(callback);
-  }, scheduling.get());
+    BrowsingContext& main;
+    ~IndexedDBTaskPort() {
+      if (main.indexeddb) main.indexeddb->SetTaskPort(nullptr, nullptr);
+    }
+  } indexedDBTaskPort{*main};
+  if (main->indexeddb) {
+    main->indexeddb->SetTaskPort([](void* context, JS::HandleObject callback) {
+      return static_cast<execution_scheduling::Realm*>(context)->PostTask(callback);
+    }, scheduling.get());
+  }
   // Web Audio reads currentTime from this one clock owner; the port is
   // bound here, after Install, so the audio realm never opens a second one.
-  main->audio->SetClockPort([](void* context) {
-    return static_cast<execution_scheduling::Realm*>(context)->ClockSeconds();
-  }, scheduling.get());
-  main->audio->SetTaskPort([](void* context, JS::HandleObject callback) {
-    return static_cast<execution_scheduling::Realm*>(context)->PostTask(callback);
-  }, scheduling.get());
+  if (main->audio) {
+    main->audio->SetClockPort([](void* context) {
+      return static_cast<execution_scheduling::Realm*>(context)->ClockSeconds();
+    }, scheduling.get());
+    main->audio->SetTaskPort([](void* context, JS::HandleObject callback) {
+      return static_cast<execution_scheduling::Realm*>(context)->PostTask(callback);
+    }, scheduling.get());
+  }
   // Console `time`/`timeEnd` measure with this same one clock. The guard clears
   // the port before the owner dies, and a child realm copies it when it shares
   // the Context log, so the console never opens a second time source.
@@ -282,27 +324,33 @@ bool RunSession(JSContext* cx, const SessionOptions& session, js::cli::OptionPar
     record.text = "Uncaught " + report.name + ": " + report.message;
     if (!report.stack.empty()) record.stack.push_back(report.stack);
     log->Append(std::move(record));
-    return true;
+    // Return false so host-level eval/operation failures still propagate as JSError
+    // (ReportUncaught ignores the return value and keeps child-frame throws non-fatal).
+    return false;
   }, &main->console->log());
   // The Observer owner delivers its observer callbacks on this Context's one
   // microtask queue and stamps IntersectionObserver entries from this Context's
   // one clock. The guard is declared after both owners, so its destructor
   // clears the ports before either one is destroyed.
   struct ObserverPorts {
-    web_observers::Realm& observers;
+    BrowsingContext& main;
     ~ObserverPorts() {
-      observers.SetMicrotaskPort(nullptr, nullptr);
-      observers.SetClockPort(nullptr, nullptr);
+      if (main.observers) {
+        main.observers->SetMicrotaskPort(nullptr, nullptr);
+        main.observers->SetClockPort(nullptr, nullptr);
+      }
     }
-  } observerPorts{*main->observers};
-  main->observers->SetMicrotaskPort([](void* context, JS::HandleObject callback) {
-    return static_cast<execution_scheduling::Realm*>(context)->QueueMicrotask(callback);
-  }, scheduling.get());
-  main->observers->SetClockPort([](void* context) {
-    return static_cast<execution_scheduling::Realm*>(context)->ClockSeconds() * 1000.0;
-  }, scheduling.get());
+  } observerPorts{*main};
+  if (main->observers) {
+    main->observers->SetMicrotaskPort([](void* context, JS::HandleObject callback) {
+      return static_cast<execution_scheduling::Realm*>(context)->QueueMicrotask(callback);
+    }, scheduling.get());
+    main->observers->SetClockPort([](void* context) {
+      return static_cast<execution_scheduling::Realm*>(context)->ClockSeconds() * 1000.0;
+    }, scheduling.get());
+  }
   SchedulingControl schedulingControl(cx, *scheduling, control);
-  StylingTaskBinding stylingTasks(*main->styling, *scheduling);
+  StylingTaskBinding stylingTasks(main->styling.get(), *scheduling);
   // The Window facade's postMessage task: Scheduling owns the queue turn and
   // Interaction owns the trusted MessageEvent. The guard is declared after both
   // owners, so its destructor clears the ports before either is destroyed.
@@ -352,9 +400,15 @@ bool RunSession(JSContext* cx, const SessionOptions& session, js::cli::OptionPar
   if (!scheduling->InstallTasks(page,helpers,*main->interaction)) return false;
   // The main realm's last installer has run: apply the WebIDL interface
   // object inheritance once (runtime/interface_objects.h).
-  if (!LinkInterfaceObjects(cx, page)) return false;
-  // ...and every installed prototype takes Firefox's binding member order.
-  if (!OrderInterfacePrototypes(cx, page)) return false;
+  {
+    PerfScope s("LinkInterfaceObjects");
+    if (!LinkInterfaceObjects(cx, page)) return false;
+  }
+  if (!CurrentCapabilities().skipPrototypeOrdering) {
+    PerfScope s("OrderInterfacePrototypes");
+    if (!OrderInterfacePrototypes(cx, page)) return false;
+  }
+  main->postFinish = true;
   resources->SetAbortDelayPort([](void* context,JS::HandleObject fn,double delay){
     return static_cast<execution_scheduling::Realm*>(context)->PostDelayedTask(fn,delay);
   },scheduling.get());
@@ -413,12 +467,13 @@ bool RunSession(JSContext* cx, const SessionOptions& session, js::cli::OptionPar
   // One child-realm Scheduling surface installer, for an iframe and for a later
   // top-level document alike.
   Frames::SchedulingPort installScheduling = [](void* context, BrowsingContext& target) {
-    BindUserActivation(target, *static_cast<execution_scheduling::Realm*>(context));
-    BindWorkerTasks(*target.workers, *static_cast<execution_scheduling::Realm*>(context));
-    BindWindowMessages(target, *static_cast<execution_scheduling::Realm*>(context));
-    BindStylingTasks(*target.styling, *static_cast<execution_scheduling::Realm*>(context));
-    return static_cast<execution_scheduling::Realm*>(context)->InstallInto(
-        target.cx, target.page, *target.helpers, *target.interaction);
+    auto& sched = *static_cast<execution_scheduling::Realm*>(context);
+    target.scheduling = &sched;
+    BindUserActivation(target, sched);
+    if (target.workers) BindWorkerTasks(*target.workers, sched);
+    BindWindowMessages(target, sched);
+    if (target.styling) BindStylingTasks(*target.styling, sched);
+    return sched.InstallInto(target.cx, target.page, *target.helpers, *target.interaction);
   };
   frames->SetSchedulingPort(installScheduling, scheduling.get());
   top->SetSchedulingPort(installScheduling, scheduling.get());
@@ -451,10 +506,13 @@ bool RunSession(JSContext* cx, const SessionOptions& session, js::cli::OptionPar
     BindStylingLoads(target,*target.resources);
     // The resource surface is a child or later top-level realm's last
     // installer, so the interface object inheritance is applied after it.
-    return target.resources->InstallInto(*target.helpers, *target.interaction)&&
-      target.environment->InstallFileSystem()&&
-      binding.scheduling.InstallTasks(global,*target.helpers,*target.interaction)&&
-      LinkInterfaceObjects(target.cx, global) && OrderInterfacePrototypes(target.cx, global);
+    const bool ok = target.resources->InstallInto(*target.helpers, *target.interaction) &&
+      target.environment->InstallFileSystem() &&
+      binding.scheduling.InstallTasks(global, *target.helpers, *target.interaction) &&
+      LinkInterfaceObjects(target.cx, global) &&
+      (CurrentCapabilities().skipPrototypeOrdering || OrderInterfacePrototypes(target.cx, global));
+    if (ok) target.postFinish = true;
+    return ok;
   };
   frames->SetResourcePort(installResources, &frameResourceBinding);
   top->SetResourcePort(installResources, &frameResourceBinding);

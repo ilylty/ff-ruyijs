@@ -31,6 +31,9 @@ bool Measure(JSContext* cx, JS::HandleObject page, const char* name, double* res
 
 bool State::Rect(double x, double y, double width, double height,
                  JS::MutableHandleObject result) {
+  if (rectPort) {
+    return rectPort(geometryContext, x, y, width, height, result);
+  }
   JS::RootedObject object(cx, JS_NewPlainObject(cx));
   if (!object || !Member(cx, object, "x", x) || !Member(cx, object, "y", y) ||
       !Member(cx, object, "width", width) || !Member(cx, object, "height", height) ||

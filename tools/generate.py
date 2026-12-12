@@ -166,6 +166,8 @@ def generate(donor, root, directory):
                '"Configure the ruyijs environment before page execution") ||\n      '
                '!op.addStringOption(\'\\0\', "ruyijs-mode", "MODE", '
                '"Context mode; debug enables the API monitor") ||\n      '
+               '!op.addStringOption(\'\\0\', "ruyijs-profile", "PROFILE", '
+               '"Capability and resource pruning profile (preset name or JSON)") ||\n      '
                '!op.addStringOption(\'\\0\', "ruyijs-worker", "PIPE", '
                '"Run as a ruyijs worker connected to a private pipe") ||\n      '
                '!op.addStringOption(\'\\0\', "ruyijs-host", "PIPE", '

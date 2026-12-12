@@ -107,6 +107,7 @@ State::~State() {
     auto current = std::move(wrappers);
     wrappers = std::move(current->next);
   }
+  interfaceIndex.clear();
   while (interfaces) {
     auto current = std::move(interfaces);
     interfaces = std::move(current->next);
@@ -188,9 +189,8 @@ ReflectedLink* State::Reflected(NodeKey key) {
   return raw;
 }
 Interface* State::Find(const char* name) const {
-  for (auto* value = interfaces.get(); value; value = value->next.get())
-    if (!strcmp(value->name, name)) return value;
-  return nullptr;
+  auto found = interfaceIndex.find(name);
+  return found == interfaceIndex.end() ? nullptr : found->second;
 }
 Realm::Realm(JSContext* cx, JS::HandleObject page, interaction::Realm& events,
              browser_environment::Environment& env, PageHelpers& helpers)

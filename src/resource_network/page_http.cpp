@@ -1,4 +1,5 @@
 #include "resource_network/page_http.h"
+#include "runtime/capabilities.h"
 #include "runtime/cf_access_log.h"
 #include "runtime/transport_partition.h"
 #include "resource_network/http_exchange.h"
@@ -185,6 +186,18 @@ bool HttpExchange::Prepare(HttpResult* local) {
     local->headers = std::move(stored.headers);
     local->kind = stored.kind;
     local->encodedBytes=local->decodedBytes=local->body.size();
+    return false;
+  }
+  if (CurrentCapabilities().ShouldBlockRequest(options_.initiator, url_)) {
+    if (IsInitiator(options_.initiator, "link") || IsInitiator(options_.initiator, "stylesheet")) {
+      local->status = 200;
+      local->statusText = "OK";
+      local->kind = BodyKind::Text;
+      local->headers = {{"content-type", "text/css"}};
+      model_.RecordResponse(record_, 200);
+      return false;
+    }
+    Failure(local, "Blocked by capability profile");
     return false;
   }
   return true;

@@ -8,6 +8,8 @@
 #include "web_styling/page_descriptors.h"
 
 namespace ruyijs::web_styling {
+State::ComputedBlockCache::ComputedBlockCache(JSContext* cx) : views(cx) {}
+State::ComputedBlockCache::~ComputedBlockCache() = default;
 State::State(JSContext* context, JS::HandleObject global, PageHelpers& helpers,
              browser_environment::Environment& owner, JS::HandleObject document,
              JS::HandleObject shadow)
@@ -22,7 +24,8 @@ State::State(JSContext* context, JS::HandleObject global, PageHelpers& helpers,
       layerBlockRule(context), layerStatementRule(context), namespaceRule(context), positionTryRule(context),
       propertyRule(context), scopeRule(context), startingStyleRule(context), fontFaceDescriptors(context),
       positionTryDescriptors(context), highlight(context), highlightRegistry(context), page(context, global), documentObject(context, document),
-      documentPrototype(context), shadowPrototype(context, shadow), declarationPrototype(context) {
+      documentPrototype(context), shadowPrototype(context, shadow), declarationPrototype(context),
+      computedBlocks(context) {
   const JSAutoRealm realm(cx, global);
   computedBlocks.views = JS::NewWeakMapObject(cx);
   // Install the Document member at its Firefox IDL path. Installing on the
@@ -107,6 +110,10 @@ void Realm::SetExceptionPort(bool (*port)(void*, const char*, const char*), void
 void Realm::SetUsedBoxPort(bool (*port)(void*, JS::HandleObject, UsedBox*, bool*), void* context) {
   state_->usedBoxPort = port;
   state_->usedBoxContext = context;
+}
+void Realm::SetEventTargetPort(bool (*attach)(void*, JS::HandleObject), void* context) {
+  state_->attachEventTarget = attach;
+  state_->eventTargetContext = context;
 }
 void Realm::SetDocumentNodePort(document_model::StyleNodePort node, void* context) {
   state_->nodePort = node;

@@ -3,6 +3,7 @@
 #include <memory>
 #include <vector>
 #include "js/RootingAPI.h"
+#include "runtime/capabilities.h"
 #include "runtime/page_helpers.h"
 #include "interaction/realm.h"
 #include "browser_environment/environment.h"
@@ -64,6 +65,18 @@ struct BrowsingContext {
   // from `previous` exactly as an iframe shares it from its parent.
   bool BeginSuccessor(BrowsingContext& previous);
   bool Finish(Frames& frames);
+  // Materialize a single optional domain on demand (used by both eager Finish
+  // and lazy PageResolve / Navigator / Canvas hooks).
+  bool EnsureDomain(DomainId id);
+  // Materialize every Lazy-configured domain in canonical order (used when
+  // script enumerates Object.getOwnPropertyNames(window)).
+  bool MaterializeAllLazy();
+  bool DomainInstalled(DomainId id) const {
+    return (materializedDomains & (1u << unsigned(id))) != 0;
+  }
+  uint32_t materializedDomains = 0;
+  bool postFinish = false;
+  bool lazyEnumerateGuard = false;
   JSContext* cx;
   JS::PersistentRootedObject page;
   // The current PageLoad operation itself; no copy of Document readyState.

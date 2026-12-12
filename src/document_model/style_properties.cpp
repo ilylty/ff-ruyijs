@@ -6,6 +6,7 @@
 // element's style attribute; rule and computed declarations answer through the
 // style declaration port. Any other name on an instance is an ordinary expando.
 #include "document_model/style_internal.h"
+#include "runtime/capabilities.h"
 #include "js/Wrapper.h"
 
 #include <iterator>
@@ -86,6 +87,7 @@ bool ForwardStyle(JSContext* cx, State& state, const JS::CallArgs& args, StyleMe
   return state.styleDeclarations.call(state.styleDeclarations.context, cx, member, self, args, property, accessor);
 }
 bool InstallStyleProperties(State& state) {
+  if (!CurrentCapabilities().Enabled(DomainId::Styling)) return true;
   for (size_t i = 0; i < std::size(kAccessors); ++i)
     if (!state.Accessor("CSSStyleProperties", kAccessors[i].name, NamedGet, int32_t(i), NamedSet))
       return false;

@@ -72,14 +72,15 @@ class Engine final {
   ~Engine() { Stop(); }
 
   bool Open(JS::HandleObject request, JS::MutableHandleValue value) {
-    std::string pipe, mode, proxy, tls, network, httpTimeout, httpReadTimeout;
+    std::string pipe, mode, proxy, tls, network, httpTimeout, httpReadTimeout, profile;
     if (!StringProperty(cx_, request, "pipe", &pipe) ||
         !StringProperty(cx_, request, "mode", &mode, "default") ||
         !StringProperty(cx_, request, "proxy", &proxy, "") ||
         !StringProperty(cx_, request, "tls", &tls, "") ||
         !StringProperty(cx_, request, "network", &network, "") ||
         !StringProperty(cx_, request, "httpTimeout", &httpTimeout, "") ||
-        !StringProperty(cx_, request, "httpReadTimeout", &httpReadTimeout, "")) return false;
+        !StringProperty(cx_, request, "httpReadTimeout", &httpReadTimeout, "") ||
+        !StringProperty(cx_, request, "profile", &profile, "")) return false;
     if (mode != "default" && mode != "debug") {
       JS_ReportErrorASCII(cx_, "ruyijs mode must be default or debug");
       return false;
@@ -100,6 +101,7 @@ class Engine final {
     record->id = ++next_;
     record->options.rpc = pipe;
     record->options.debug = mode == "debug";
+    record->options.profile = profile;
     record->options.prewarm = unsigned(prewarm);
     record->options.stack = stack_;
     record->network = network;

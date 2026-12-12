@@ -107,6 +107,8 @@ struct State {
   void* adoptedContext = nullptr;
   bool (*usedBoxPort)(void*, JS::HandleObject, UsedBox*, bool*) = nullptr;
   void* usedBoxContext = nullptr;
+  bool (*attachEventTarget)(void*, JS::HandleObject) = nullptr;
+  void* eventTargetContext = nullptr;
   bool (*exceptionPort)(void*, const char*, const char*) = nullptr;
   void* exceptionContext = nullptr;
   bool (*postTask)(void*, JS::HandleObject) = nullptr;
@@ -135,6 +137,8 @@ struct State {
   // A style, class, attribute or tree edit bumps the document revision, and a
   // stylesheet edit changes the stamp, so the next read computes again.
   struct ComputedBlockCache {
+    explicit ComputedBlockCache(JSContext* cx);
+    ~ComputedBlockCache();
     uint64_t document = 0;
     uint64_t revision = 0;
     uint64_t stamp = 0;

@@ -10,5 +10,8 @@ namespace ruyijs {
 // assembly runs it once per realm after that realm's last installer: the main
 // window, each child or later top-level window, and each worker.
 bool LinkInterfaceObjects(JSContext* cx, JS::HandleObject global);
+// Links a single named interface object on |global| and orders its prototype
+// (used when a domain is materialized lazily after realm creation).
+bool LinkAndOrderInterface(JSContext* cx, JS::HandleObject global, const char* ifaceName);
 }
 #endif

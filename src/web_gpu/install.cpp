@@ -211,6 +211,7 @@ bool Realm::Install() {
     JS::UniqueChars name = JS_EncodeStringToUTF8(s.cx, key);
     if (!name) return false;
     const std::string text(name.get());
+    if (text == "GPUUncapturedErrorEvent") continue;
     if ((text.rfind("GPU", 0) == 0 || text == "WGSLLanguageFeatures") && !s.secure.Add(s.kit.page, name.get()))
       return false;
   }

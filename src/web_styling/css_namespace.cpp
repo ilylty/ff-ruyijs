@@ -38,7 +38,9 @@ bool Supports(JSContext* cx, unsigned argc, JS::Value* vp) {
     args.rval().setBoolean(ruyijs::domain::styling::CssSupportsCondition(condition));
     return true;
   }
-  cf_log::access("css.supports", property + ": " + value);
+  if (cf_log::handle() != nullptr) {
+    cf_log::access("css.supports", property + ": " + value);
+  }
   args.rval().setBoolean(ruyijs::domain::styling::CssSupportsProperty(property,value));
   return true;
 }

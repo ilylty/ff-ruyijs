@@ -1,5 +1,8 @@
 #include "runtime/member_registry.h"
+#include "runtime/cf_access_log.h"
+#include "runtime/standalone_trace.h"
 
+#include <mutex>
 #include <string>
 #include <unordered_map>
 
@@ -12,29 +15,42 @@ struct Entry {
   std::string kind;
 };
 
-std::unordered_map<const JSObject*, Entry>& Table() {
-  static std::unordered_map<const JSObject*, Entry> table;
-  return table;
+struct Registry {
+  std::mutex mutex;
+  std::unordered_map<const JSObject*, Entry> table;
+};
+
+Registry& GlobalRegistry() {
+  static Registry registry;
+  return registry;
+}
+
+inline bool RegistryActive() {
+  return cf_log::trace_handle() != nullptr || trace::Enabled();
 }
 
 }  // namespace
 
 void RegisterMemberName(const JSObject* member, const char* iface, const char* name,
                         const char* kind) {
-  if (!member) {
+  if (!member || !RegistryActive()) {
     return;
   }
-  Table()[member] = Entry{iface ? iface : "", name ? name : "",
-                          kind ? kind : "call"};
+  auto& reg = GlobalRegistry();
+  std::lock_guard<std::mutex> lock(reg.mutex);
+  reg.table[member] = Entry{iface ? iface : "", name ? name : "",
+                            kind ? kind : "call"};
 }
 
 bool LookupMemberName(const JSObject* member, const char** iface, const char** name,
                       const char** kind) {
-  if (!member) {
+  if (!member || !RegistryActive()) {
     return false;
   }
-  const auto found = Table().find(member);
-  if (found == Table().end()) {
+  auto& reg = GlobalRegistry();
+  std::lock_guard<std::mutex> lock(reg.mutex);
+  const auto found = reg.table.find(member);
+  if (found == reg.table.end()) {
     return false;
   }
   *iface = found->second.iface.c_str();

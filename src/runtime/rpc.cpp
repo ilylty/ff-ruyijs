@@ -15,7 +15,9 @@
 #include "runtime/input_control.h"
 #include "runtime/user_input.h"
 #include "runtime/top_level.h"
+#include "runtime/capabilities.h"
 #include "jsapi.h"
+#include "js/Array.h"
 #include "js/Exception.h"
 #include "js/PropertyAndElement.h"
 #include "js/String.h"
@@ -23,6 +25,63 @@
 namespace ruyijs {
 static bool Failure(JSContext* cx, JS::MutableHandleValue value) {
   return FormatOperationFailure(cx, value);
+}
+
+static bool DescribeCapabilities(JSContext* cx, JS::MutableHandleValue result) {
+  const auto& caps = CurrentCapabilities();
+  const uint32_t usedMask = SessionMaterializedDomains();
+  JS::RootedObject root(cx, JS_NewPlainObject(cx));
+  JS::RootedObject configured(cx, JS_NewPlainObject(cx));
+  JS::RootedObject materialized(cx, JS::NewArrayObject(cx, 0));
+  JS::RootedObject unmaterializedLazy(cx, JS::NewArrayObject(cx, 0));
+  JS::RootedObject blocked(cx, JS::NewArrayObject(cx, 0));
+  if (!root || !configured || !materialized || !unmaterializedLazy || !blocked) return false;
+
+  JS::RootedString profileName(cx, JS_NewStringCopyZ(cx, caps.name.c_str()));
+  if (!profileName ||
+      !JS_DefineProperty(cx, root, "profile", profileName, JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(cx, root, "skip_prototype_ordering", caps.skipPrototypeOrdering, JSPROP_ENUMERATE))
+    return false;
+
+  uint32_t matIdx = 0, unmatIdx = 0;
+  for (size_t i = 0; i < size_t(DomainId::Count); ++i) {
+    const auto id = DomainId(i);
+    const char* dname = DomainName(id);
+    const DomainMode mode = caps.Mode(id);
+    const char* modeText = mode == DomainMode::Full ? "full"
+                         : mode == DomainMode::Lazy ? "lazy" : "off";
+    JS::RootedString mstr(cx, JS_NewStringCopyZ(cx, modeText));
+    if (!mstr || !JS_DefineProperty(cx, configured, dname, mstr, JSPROP_ENUMERATE)) return false;
+    const bool isMat = (usedMask & (1u << unsigned(i))) != 0;
+    if (isMat) {
+      JS::RootedString dstr(cx, JS_NewStringCopyZ(cx, dname));
+      if (!dstr || !JS_DefineElement(cx, materialized, matIdx++, dstr, JSPROP_ENUMERATE)) return false;
+    } else if (mode == DomainMode::Lazy) {
+      JS::RootedString dstr(cx, JS_NewStringCopyZ(cx, dname));
+      if (!dstr || !JS_DefineElement(cx, unmaterializedLazy, unmatIdx++, dstr, JSPROP_ENUMERATE)) return false;
+    }
+  }
+  uint32_t blkIdx = 0;
+  auto pushBlocked = [&](bool flag, const char* label) -> bool {
+    if (!flag) return true;
+    JS::RootedString s(cx, JS_NewStringCopyZ(cx, label));
+    return s && JS_DefineElement(cx, blocked, blkIdx++, s, JSPROP_ENUMERATE);
+  };
+  if (!pushBlocked(caps.blockStylesheets, "stylesheet") ||
+      !pushBlocked(caps.blockImages, "image") ||
+      !pushBlocked(caps.blockFonts, "font") ||
+      !pushBlocked(caps.blockMedia, "media") ||
+      !pushBlocked(caps.blockIframes, "iframe") ||
+      !pushBlocked(caps.blockScripts, "script"))
+    return false;
+
+  if (!JS_DefineProperty(cx, root, "configured", configured, JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(cx, root, "materialized", materialized, JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(cx, root, "unmaterialized_lazy", unmaterializedLazy, JSPROP_ENUMERATE) ||
+      !JS_DefineProperty(cx, root, "blocked_resources", blocked, JSPROP_ENUMERATE))
+    return false;
+  result.setObject(*root);
+  return true;
 }
 
 bool Serve(JSContext* cx, TopLevel& top,
@@ -149,6 +208,9 @@ bool Serve(JSContext* cx, TopLevel& top,
       if (!success && !Failure(cx, &value)) return false;
     } else if (success && operation == "api_log") {
       success = monitor.Request(request, &value);
+      if (!success && !Failure(cx, &value)) return false;
+    } else if (success && operation == "capabilities") {
+      success = DescribeCapabilities(cx, &value);
       if (!success && !Failure(cx, &value)) return false;
     } else if (success && operation == "page") {
       success = pages.Request(request, &value);

@@ -93,12 +93,14 @@ static bool Change(JSContext* cx, unsigned argc, JS::Value* vp, bool adding) {
   }
   if (!adding) {
     if (existing) {
-      char listenerId[24];
-      std::snprintf(listenerId, sizeof(listenerId), "%016llx",
-                    static_cast<unsigned long long>(existing));
-      cf_log::event_record("listener_remove", type.c_str(), listenerId, receiver,
-                           "Element", nullptr, options.capture, false, false,
-                           false, nullptr, -1);
+      if (cf_log::event_handle() != nullptr) {
+        char listenerId[24];
+        std::snprintf(listenerId, sizeof(listenerId), "%016llx",
+                      static_cast<unsigned long long>(existing));
+        cf_log::event_record("listener_remove", type.c_str(), listenerId, receiver,
+                             "Element", nullptr, options.capture, false, false,
+                             false, nullptr, -1);
+      }
       target->aggregate.remove_listener(existing);
     }
     state->cleanup();
@@ -107,7 +109,7 @@ static bool Change(JSContext* cx, unsigned argc, JS::Value* vp, bool adding) {
   if (existing) return true;
   if (state->listeners.size() >= 100000) return Error(cx, "RangeError", "Event listener limit exceeded");
   auto id = target->aggregate.add_listener(domain::EventType(type), options);
-  {
+  if (cf_log::event_handle() != nullptr) {
     // ruyitrace records the listener attach with its options and identity. The
     // callback name is the only script-visible identity ruyijs holds here.
     std::string callbackName;

@@ -27,7 +27,7 @@ bool Check(JSContext* cx, const JS::CallArgs& args, JS::MutableHandleObject self
 bool Store(State& state, JS::HandleObject self, std::vector<Entry>& entries,
            const char* phase = nullptr) {
   const bool ok = StoreEntries(state, self, entries);
-  if (ok && phase) {
+  if (ok && phase && cf_log::body_handle() != nullptr) {
     // The mutating methods each report their own phase, matching ruyitrace's
     // append/set/delete entries; the list is the post-mutation state.
     std::string fields = "[";
@@ -73,7 +73,7 @@ bool ParamsConstructor(JSContext* cx, unsigned argc, JS::Value* vp) {
   JS::RootedValue text(cx);
   if (!object || !Value(cx, query, &text)) return false;
   JS::SetReservedSlot(object, kParamsQuerySlot, text);
-  {
+  if (cf_log::body_handle() != nullptr) {
     // Every URLSearchParams construction lands here, whether it was built from a
     // string, a record or an iterable. ruyitrace records the parsed fields, so the
     // serialized query is parsed back into name/value pairs.
@@ -186,7 +186,7 @@ bool ParamsMethod(JSContext* cx, unsigned argc, JS::Value* vp) {
       std::string text = SerializeFormQuery(entries);
       // ruyitrace records a stringify entry when the parameter list is read back
       // as text, so the serialized form is visible on the trace.
-      {
+      if (cf_log::body_handle() != nullptr) {
         std::string fields = "[";
         for (size_t i = 0; i < entries.size(); ++i) {
           if (i) fields += ",";

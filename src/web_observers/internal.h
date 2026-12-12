@@ -9,6 +9,7 @@
 #include "js/TypeDecls.h"
 #include "web_observers/mutation_state.h"
 #include "web_observers/mutation_group.h"
+#include "web_observers/realm.h"
 
 namespace ruyijs { class PageHelpers; }
 namespace ruyijs::document_model { class Realm; struct NodeLifecycleNotice; }
@@ -105,7 +106,8 @@ struct State {
   Reporting* NewReporting(JS::HandleObject object, JS::HandleObject callback);
   void DeliverIntersections();
   void DeliverResizes();
-  bool BuildIntersectionEntry(JS::HandleObject target, JS::MutableHandleObject result);
+  bool BuildIntersectionEntry(const Intersection& observer, JS::HandleObject target,
+                              JS::MutableHandleObject result);
   bool BuildResizeEntry(JS::HandleObject target, JS::MutableHandleObject result);
   // A plain object with the eight DOMRectReadOnly members. The DOMRect owner
   // (T33) does not exist yet, so this is the recorded D59/D60 substitute.
@@ -141,6 +143,9 @@ struct State {
   using ClockPort = double (*)(void* context);
   ClockPort clock = nullptr;
   void* clockContext = nullptr;
+  Realm::MeasurePort measure = nullptr;
+  Realm::RectPort rectPort = nullptr;
+  void* geometryContext = nullptr;
   std::unique_ptr<Observer> observers;
   std::unique_ptr<Intersection> intersections;
   std::unique_ptr<Resize> resizes;

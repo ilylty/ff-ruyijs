@@ -1,4 +1,6 @@
 #include "runtime/secure_exposure.h"
+#include "runtime/capabilities.h"
+#include "runtime/lazy_domains.h"
 #include "runtime/browsing_context.h"
 #include "web_crypto/realm.h"
 #include "web_geolocation/realm.h"
@@ -7,19 +9,18 @@
 
 namespace ruyijs {
 bool ConfigureSecureExposure(BrowsingContext& context) {
-  // Untagged text takes the OS locale's language group in Firefox
-  // (nsLanguageAtomService::GetLocaleLanguage), not navigator.language, which
-  // only feeds Accept-Language; the initial font-family follows that group.
-  // locale.osLocale overrides the host OS locale ("" keeps it).
-  std::string osLocale;
-  if (!context.environment->ReadOsLocale(&osLocale)) return false;
-  web_geometry::SetBrowserLanguage(osLocale);
-  double ratio = 1;
-  if (!context.environment->ReadDevicePixelRatio(&ratio)) return false;
-  web_geometry::SetDevicePixelRatio(ratio);
-  domain::styling::CssSetInitialFontFamily(web_geometry::DefaultGenericFamily());
-  return web_crypto::ConfigureExposure(context.cx, context.page) &&
-         web_geolocation::ConfigureExposure(context.cx, context.page) &&
+  const auto& caps = CurrentCapabilities();
+  if (caps.Enabled(DomainId::Geometry) || caps.Enabled(DomainId::Styling)) {
+    std::string osLocale;
+    if (!context.environment->ReadOsLocale(&osLocale)) return false;
+    web_geometry::SetBrowserLanguage(osLocale);
+    double ratio = 1;
+    if (!context.environment->ReadDevicePixelRatio(&ratio)) return false;
+    web_geometry::SetDevicePixelRatio(ratio);
+    domain::styling::CssSetInitialFontFamily(web_geometry::DefaultGenericFamily());
+  }
+  return (!caps.Eager(DomainId::Crypto) || web_crypto::ConfigureExposure(context.cx, context.page)) &&
+         (!context.geolocation || web_geolocation::ConfigureExposure(context.cx, context.page)) &&
          (!context.locks || context.locks->ConfigureExposure()) &&
          (!context.media || context.media->ConfigureExposure()) &&
          (!context.gpu || context.gpu->ConfigureExposure()) &&
@@ -28,12 +29,11 @@ bool ConfigureSecureExposure(BrowsingContext& context) {
          (!context.serviceWorker || context.serviceWorker->ConfigureExposure()) &&
          (!context.clipboard || context.clipboard->ConfigureExposure()) &&
          (!context.credentials || context.credentials->ConfigureExposure()) &&
-         // window.cookieStore and CookieStore; the per-context port names this
-         // context's resource network realm for the main page and for a frame.
          (!context.navigatorNetwork || context.navigatorNetwork->ConfigureExposure()) &&
          context.interaction->ConfigureExposure() &&
          context.document->ConfigureExposure() &&
          context.environment->ConfigureSecureMembers() &&
+         SyncLazySecureHooks(context) &&
          context.environment->OrderNavigator();
 }
 }  // namespace ruyijs

@@ -23,6 +23,7 @@
 #include "js/String.h"
 #include "jsfriendapi.h"
 #include <algorithm>
+#include <cmath>
 #include <new>
 
 namespace ruyijs::web_observers {
@@ -135,10 +136,10 @@ bool ResizeSizeMember(JSContext* cx, unsigned argc, JS::Value* vp) {
 
 namespace {
 // One frozen [Frozen, Cached, Pure] size sequence holding a single branded size.
-bool Sizes(State& state, JS::MutableHandleObject result) {
+bool Sizes(State& state, double inlineSize, double blockSize, JS::MutableHandleObject result) {
   JS::RootedObject array(state.cx, JS::NewArrayObject(state.cx, 1));
   JS::RootedObject size(state.cx);
-  if (!array || !state.Size(0, 0, &size)) return false;
+  if (!array || !state.Size(inlineSize, blockSize, &size)) return false;
   JS::RootedValue item(state.cx, JS::ObjectValue(*size));
   if (!JS_DefineElement(state.cx, array, 0, item, JSPROP_ENUMERATE) ||
       !JS_FreezeObject(state.cx, array)) return false;
@@ -271,9 +272,25 @@ Resize* State::NewResize(JS::HandleObject object, JS::HandleObject callback) {
 }
 
 bool State::BuildResizeEntry(JS::HandleObject target, JS::MutableHandleObject result) {
+  Realm::GeometryBox box;
+  if (measure) {
+    if (!measure(geometryContext, target, &box)) return false;
+  }
+  const double cw = box.present ? std::max(0.0, box.content[2]) : 0.0;
+  const double ch = box.present ? std::max(0.0, box.content[3]) : 0.0;
+  const double cx0 = box.present ? box.padding[3] : 0.0;
+  const double cy0 = box.present ? box.padding[0] : 0.0;
+  const double bw = box.present ? std::max(0.0, box.border[2]) : 0.0;
+  const double bh = box.present ? std::max(0.0, box.border[3]) : 0.0;
+  const double dpr = box.dpr > 0.0 ? box.dpr : 1.0;
+  const double dw = box.present ? std::round(cw * dpr) : 0.0;
+  const double dh = box.present ? std::round(ch * dpr) : 0.0;
+
   JS::RootedObject rect(cx), border(cx), content(cx), device(cx);
-  if (!Rect(0, 0, 0, 0, &rect) || !Sizes(*this, &border) || !Sizes(*this, &content) ||
-      !Sizes(*this, &device)) return false;
+  if (!Rect(cx0, cy0, cw, ch, &rect) ||
+      !Sizes(*this, bw, bh, &border) ||
+      !Sizes(*this, cw, ch, &content) ||
+      !Sizes(*this, dw, dh, &device)) return false;
   JS::RootedObject object(
       cx, JS_NewObjectWithGivenProto(cx, &kResizeEntryClass, resizeEntryPrototype));
   if (!object) return false;
