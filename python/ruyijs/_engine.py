@@ -88,7 +88,7 @@ class Engine:
         return self._control("status")
 
     def _open(self, context, pipe_name, mode, proxy, tls, network, prewarm, http_timeout="",
-              http_read_timeout="", profile=""):
+              http_read_timeout="", profile="", proxy_rules="", ca_bundle=""):
         if network is not None and (not isinstance(network, str) or not network or "\0" in network):
             raise ValueError("network must be a nonempty string without NUL, or None")
         prewarm = self.prewarm if prewarm is None else prewarm
@@ -96,7 +96,8 @@ class Engine:
         effective_profile = profile or self.default_profile
         reply = self._control("open", pipe=pipe_name, mode=mode, proxy=proxy, tls=tls,
                               network=network or "", prewarm=prewarm, httpTimeout=http_timeout,
-                              httpReadTimeout=http_read_timeout, profile=effective_profile)
+                              httpReadTimeout=http_read_timeout, profile=effective_profile,
+                              proxyRules=proxy_rules, caBundle=ca_bundle)
         self._contexts.add(context)
         return int(reply["session"])
 

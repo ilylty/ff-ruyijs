@@ -169,6 +169,10 @@ def install_network_helper(root, deployed):
             continue
         oneshot = package / "oneshot.py"
         oneshot.write_bytes(oneshot_source.read_bytes())
+        pycache = package / "__pycache__"
+        if pycache.is_dir():
+            for stale_pyc in pycache.glob("oneshot.*.pyc"):
+                stale_pyc.unlink()
         deployed.append(oneshot)
         deployed_oneshot = oneshot
     report = {"source": str(oneshot_source),

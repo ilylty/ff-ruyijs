@@ -5,7 +5,9 @@ serves requests in order over the same pipes until its input closes, keeping one
 adapter so connections are reused per origin, as Firefox's connection manager
 reuses them (docs/NECKO_TRANSPORT.md, ARCHITECTURE "Necko 会话传输").
 """
+import json
 import os
+import re
 import struct
 import sys
 from urllib.parse import urlsplit
@@ -50,17 +52,120 @@ SOCKS5_ERRORS = {1: "general failure", 2: "connection not allowed by ruleset", 3
                  7: "command not supported", 8: "address type not supported"}
 
 
-def transport_proxies():
-    proxy = os.environ.get("RUYIJS_HTTP_PROXY", "")
+_RULES_CACHE = (None, ())
+
+
+def _validate_proxy_url(proxy):
     if not proxy:
-        return {}
+        return ""
     address = urlsplit(proxy)
     if (len(proxy) > 65536 or address.scheme not in ("http", "https") + SOCKS_SCHEMES or
             not address.hostname or address.path not in ("", "/") or
             address.query or address.fragment or any(c in proxy for c in "\r\n\x00")):
         raise ValueError("Invalid HTTP proxy configuration")
     address.port  # Validate a supplied numeric port before opening any socket.
+    return proxy
+
+
+def _wildcard_to_regex(pattern):
+    parts = ["\\A"]
+    for ch in pattern:
+        if ch == "*":
+            parts.append(".*")
+        elif ch == "?":
+            parts.append(".")
+        else:
+            parts.append(re.escape(ch))
+    parts.append("\\Z")
+    return re.compile("".join(parts), re.DOTALL)
+
+
+def _compile_proxy_rules():
+    global _RULES_CACHE
+    raw = os.environ.get("RUYIJS_PROXY_RULES", "")
+    cached_raw, cached_rules = _RULES_CACHE
+    if raw == cached_raw:
+        return cached_rules
+    if not raw:
+        _RULES_CACHE = (raw, ())
+        return ()
+    parsed = json.loads(raw)
+    if not isinstance(parsed, list):
+        raise ValueError("Invalid RUYIJS_PROXY_RULES configuration")
+    compiled = []
+    for entry in parsed:
+        if isinstance(entry, (list, tuple)) and len(entry) == 2:
+            pattern, proxy = entry[0], entry[1]
+            match_type = "glob"
+        elif isinstance(entry, dict):
+            if "regex" in entry and entry["regex"] is not None:
+                pattern = entry["regex"]
+                match_type = "regex"
+            else:
+                pattern = entry.get("match", entry.get("pattern", entry.get("url", "")))
+                match_type = str(entry.get("type", "glob")).strip().lower()
+            proxy = entry.get("proxy", "")
+        else:
+            raise ValueError("Invalid proxy rule entry")
+        if not isinstance(pattern, str) or not pattern or any(c in pattern for c in "\r\n\x00"):
+            raise ValueError("Invalid proxy rule pattern")
+        if pattern.startswith("re:"):
+            pattern = pattern[3:]
+            match_type = "regex"
+        if proxy is None or (isinstance(proxy, str) and proxy.strip().lower() == "direct"):
+            target_proxy = ""
+        elif isinstance(proxy, str):
+            target_proxy = _validate_proxy_url(proxy)
+        else:
+            raise ValueError("Invalid proxy target in rule")
+        if match_type == "regex":
+            matcher = ("regex", re.compile(pattern))
+        elif match_type == "glob":
+            if "*" in pattern or "?" in pattern:
+                matcher = ("glob_re", _wildcard_to_regex(pattern))
+            else:
+                matcher = ("substr", pattern)
+        else:
+            raise ValueError(f"Unsupported proxy rule match type: {match_type}")
+        compiled.append((matcher, pattern, target_proxy))
+    frozen = tuple(compiled)
+    _RULES_CACHE = (raw, frozen)
+    return frozen
+
+
+def _matches_rule(matcher, url):
+    kind, compiled = matcher
+    if kind == "substr":
+        return compiled in url
+    return compiled.search(url) is not None
+
+
+def resolve_proxy_for_url(url=""):
+    """Match plaintext URL against RUYIJS_PROXY_RULES before TLS/tunnel setup."""
+    if url:
+        for matcher, pattern, target_proxy in _compile_proxy_rules():
+            if _matches_rule(matcher, url):
+                if os.environ.get("RUYIJS_PROXY_TRACE") in ("1", "true", "TRUE"):
+                    print(f"[proxy-route] url={url} rule={pattern!r} -> {target_proxy or 'direct'}",
+                          file=sys.stderr, flush=True)
+                return target_proxy
+    fallback = _validate_proxy_url(os.environ.get("RUYIJS_HTTP_PROXY", ""))
+    if url and os.environ.get("RUYIJS_PROXY_TRACE") in ("1", "true", "TRUE"):
+        print(f"[proxy-route] url={url} rule=<default> -> {fallback or 'direct'}",
+              file=sys.stderr, flush=True)
+    return fallback
+
+
+def transport_proxies(url=None):
+    proxy = resolve_proxy_for_url(url or "")
+    if not proxy:
+        return {}
     return {"http": proxy, "https": proxy}
+
+
+def transport_verify():
+    bundle = os.environ.get("RUYIJS_CA_BUNDLE", "")
+    return bundle if bundle else True
 
 
 # SOCKS 4, 4a, 5 and 5h with a username and password (RFC 1928/1929), as
@@ -235,7 +340,8 @@ def serve(adapter, method, url, headers, body):
         prepared.headers.pop("Content-Length", None)
     control = RequestControl(BUDGET, max_attempts=ATTEMPTS)
     reader = open_response(adapter, prepared, control,
-                           timeout=(BUDGET, READ), verify=True, proxies=transport_proxies())
+                           timeout=(BUDGET, READ), verify=transport_verify(),
+                           proxies=transport_proxies(url))
     chunks, total = [], 0
     try:
         for chunk in reader:

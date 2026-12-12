@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import time
+from urllib.parse import urlsplit
 from collections import deque
 
 from ._pipe import MAX_FRAME, Pipe
@@ -228,6 +229,78 @@ def _http_seconds(name, value):
     return repr(float(value))
 
 
+_PROXY_SCHEMES = ("http", "https", "socks4", "socks4a", "socks5", "socks5h")
+
+
+def _validate_proxy_url(proxy, *, allow_direct=False):
+    """Validate and normalize one proxy URL, or '' when direct."""
+    if proxy is None or proxy == "":
+        return "" if allow_direct else None
+    if not isinstance(proxy, str):
+        raise TypeError("proxy must be a URL string or None")
+    if allow_direct and proxy.strip().lower() == "direct":
+        return ""
+    if len(proxy) > 65536 or any(c in proxy for c in "\x00\r\n"):
+        raise ValueError("proxy URL contains invalid characters")
+    parsed = urlsplit(proxy)
+    if (parsed.scheme not in _PROXY_SCHEMES or not parsed.hostname or
+            parsed.path not in ("", "/") or parsed.query or parsed.fragment):
+        raise ValueError(f"invalid proxy URL: {proxy!r}")
+    parsed.port  # Validate numeric port in [0, 65535] when present.
+    return proxy
+
+
+def _encode_proxy_rules(proxy_rules):
+    """Normalize ordered URL->proxy rules into canonical JSON for helpers."""
+    if proxy_rules is None:
+        return ""
+    if isinstance(proxy_rules, (str, bytes)):
+        raise TypeError("proxy_rules must be a mapping or sequence of rules")
+    items = list(proxy_rules.items()) if isinstance(proxy_rules, dict) else list(proxy_rules)
+    normalized = []
+    for entry in items:
+        match_type = "glob"
+        if isinstance(entry, dict):
+            if "regex" in entry and entry["regex"] is not None:
+                pattern = entry["regex"]
+                match_type = "regex"
+            else:
+                pattern = entry.get("match", entry.get("pattern", entry.get("url")))
+                if "type" in entry and entry["type"] is not None:
+                    match_type = str(entry["type"]).strip().lower()
+            target = entry.get("proxy")
+        elif isinstance(entry, (tuple, list)) and len(entry) == 2:
+            pattern, target = entry
+        else:
+            raise ValueError("each proxy rule must be a (pattern, proxy) pair or rule dict")
+        if not isinstance(pattern, str) or not pattern or any(c in pattern for c in "\x00\r\n"):
+            raise ValueError(f"invalid proxy rule pattern: {pattern!r}")
+        if pattern.startswith("re:"):
+            pattern = pattern[3:]
+            match_type = "regex"
+        if match_type not in ("glob", "regex") or not pattern:
+            raise ValueError(f"invalid proxy rule match type/pattern: {match_type!r}, {pattern!r}")
+        normalized_proxy = _validate_proxy_url(target, allow_direct=True)
+        normalized.append({"match": pattern, "type": match_type, "proxy": normalized_proxy})
+    if not normalized:
+        return ""
+    return json.dumps(normalized, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+
+
+def _validate_ca_bundle(ca_bundle):
+    """Validate an optional custom PEM CA bundle path or directory."""
+    if ca_bundle is None or ca_bundle == "":
+        return ""
+    if isinstance(ca_bundle, (bool, bytes)):
+        raise TypeError("ca_bundle must be a path string or PathLike")
+    text = os.fspath(ca_bundle)
+    if not isinstance(text, str) or not text or any(c in text for c in "\x00\r\n"):
+        raise ValueError("ca_bundle path contains invalid characters")
+    if not Path(text).exists():
+        raise FileNotFoundError(f"ca_bundle does not exist: {text}")
+    return text
+
+
 def _tls_version(value):
     """Normalize a TLS profile choice ("120", 120, "120.0", "firefox-120")."""
     if value is None:
@@ -249,11 +322,17 @@ class Context(EnvironmentControl, SchedulingControl, RandomControl, ResourceCont
     ``timeout`` applies to startup and each request after it acquires the context
     lock. A timeout or broken protocol closes the context and kills its process.
     ``shell`` overrides RUYIJS_SHELL; otherwise select the source or bundled runtime.
-    ``proxy`` selects an explicit proxy URL for this context's network
+    ``proxy`` selects an explicit fallback proxy URL for this context's network
     requests: ``http://`` or ``https://``, or on Windows and Linux also
     ``socks5://``, ``socks5h://``, ``socks4://`` or ``socks4a://``, each with an
     optional percent-encoded ``user:pass@``. None or an empty string uses direct
-    connections. Neither alters the host environment or other contexts.
+    connections. ``proxy_rules`` selects ordered per-URL proxy rules evaluated
+    on the unencrypted URL before TLS handshake / tunnel setup (list of
+    ``(pattern, proxy_or_direct)`` pairs, dicts with ``match``/``proxy``, or a
+    dict ``{pattern: proxy_or_direct}``; supports ``*``/``?`` globs, substrings,
+    and ``re:`` regexes; ``""``/``None``/``"direct"`` bypasses ``proxy``).
+    ``ca_bundle`` optionally specifies a custom PEM CA bundle path or directory
+    for TLS verification. Neither alters the host environment or other contexts.
     ``tls`` selects the Firefox release (100-160, e.g. ``"120"`` or ``120``)
     whose TLS ClientHello, HTTP/2 settings and HTTP/3 priorities this context's
     Necko transport sends. None keeps Firefox 160 (or NECKO_FIREFOX if set).
@@ -281,7 +360,8 @@ class Context(EnvironmentControl, SchedulingControl, RandomControl, ResourceCont
                  tls=None, *, engine=None, network=None, prewarm=None, http_timeout=None,
                  http_read_timeout=None, profile=None, capabilities=None,
                  block_resources=None, block_urls=None, allow_urls=None,
-                 allow_only=None, skip_prototype_ordering=None, max_heap_mb=None):
+                 allow_only=None, skip_prototype_ordering=None, max_heap_mb=None,
+                 proxy_rules=None, ca_bundle=None):
         if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout must be a finite positive number")
         self.timeout = float(timeout)
@@ -291,6 +371,8 @@ class Context(EnvironmentControl, SchedulingControl, RandomControl, ResourceCont
             raise TypeError("proxy must be a URL string or None")
         if proxy and any(c in proxy for c in "\x00\r\n"):
             raise ValueError("proxy URL contains invalid characters")
+        proxy_rules_spec = _encode_proxy_rules(proxy_rules)
+        ca_bundle_path = _validate_ca_bundle(ca_bundle)
         tls_version = _tls_version(tls)
         profile_spec = encode_profile(
             profile,
@@ -327,7 +409,7 @@ class Context(EnvironmentControl, SchedulingControl, RandomControl, ResourceCont
                                              tls_version or "", network, prewarm,
                                              http_limits["RUYIJS_HTTP_TIMEOUT"] or "",
                                              http_limits["RUYIJS_HTTP_READ_TIMEOUT"] or "",
-                                             profile_spec)
+                                             profile_spec, proxy_rules_spec, ca_bundle_path)
                 self._pipe.connect(time.monotonic() + self.timeout)
                 self._closed = False
                 if environment is not None:
@@ -340,6 +422,12 @@ class Context(EnvironmentControl, SchedulingControl, RandomControl, ResourceCont
         # Capture transport settings for this child without changing os.environ.
         child_environment = process_environment(self.shell)
         child_environment["RUYIJS_HTTP_PROXY"] = proxy or ""
+        if proxy_rules_spec:
+            child_environment["RUYIJS_PROXY_RULES"] = proxy_rules_spec
+        else:
+            child_environment.pop("RUYIJS_PROXY_RULES", None)
+        if ca_bundle_path:
+            child_environment["RUYIJS_CA_BUNDLE"] = ca_bundle_path
         for name, value in http_limits.items():
             if value is not None:
                 child_environment[name] = value

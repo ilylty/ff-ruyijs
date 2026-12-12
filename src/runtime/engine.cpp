@@ -72,7 +72,8 @@ class Engine final {
   ~Engine() { Stop(); }
 
   bool Open(JS::HandleObject request, JS::MutableHandleValue value) {
-    std::string pipe, mode, proxy, tls, network, httpTimeout, httpReadTimeout, profile;
+    std::string pipe, mode, proxy, tls, network, httpTimeout, httpReadTimeout, profile,
+                proxyRules, caBundle;
     if (!StringProperty(cx_, request, "pipe", &pipe) ||
         !StringProperty(cx_, request, "mode", &mode, "default") ||
         !StringProperty(cx_, request, "proxy", &proxy, "") ||
@@ -80,7 +81,9 @@ class Engine final {
         !StringProperty(cx_, request, "network", &network, "") ||
         !StringProperty(cx_, request, "httpTimeout", &httpTimeout, "") ||
         !StringProperty(cx_, request, "httpReadTimeout", &httpReadTimeout, "") ||
-        !StringProperty(cx_, request, "profile", &profile, "")) return false;
+        !StringProperty(cx_, request, "profile", &profile, "") ||
+        !StringProperty(cx_, request, "proxyRules", &proxyRules, "") ||
+        !StringProperty(cx_, request, "caBundle", &caBundle, "")) return false;
     if (mode != "default" && mode != "debug") {
       JS_ReportErrorASCII(cx_, "ruyijs mode must be default or debug");
       return false;
@@ -109,6 +112,8 @@ class Engine final {
     // inherit from Context(proxy=..., tls=...).
     auto partition = std::make_shared<TransportPartition>();
     partition->environment.emplace_back("RUYIJS_HTTP_PROXY", proxy);
+    if (!proxyRules.empty()) partition->environment.emplace_back("RUYIJS_PROXY_RULES", proxyRules);
+    if (!caBundle.empty()) partition->environment.emplace_back("RUYIJS_CA_BUNDLE", caBundle);
     if (!tls.empty()) partition->environment.emplace_back("NECKO_FIREFOX", tls);
     // Context(http_timeout=..., http_read_timeout=...): the helpers' deadlines and
     // the page's redirect chain read these (#45).
