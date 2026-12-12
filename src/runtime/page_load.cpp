@@ -1,4 +1,5 @@
 #include "runtime/secure_exposure.h"
+#include "runtime/capabilities.h"
 #include "runtime/page_load.h"
 #include "runtime/pro_standalone_trace.h"
 #include "runtime/browsing_context.h"
@@ -123,6 +124,7 @@ BrowsingContext* PageLoad::Find(const document_model::Realm& document) const {
 // document's style sheets in flight have loaded and applied (Firefox), so it
 // reads their styles. Other network completions keep arriving meanwhile.
 bool PageLoad::WaitForStyleSheets(BrowsingContext* context) {
+  if (CurrentCapabilities().blockStylesheets) return true;
   auto* styling = context ? context->styling.get() : nullptr;
   if (!styling) return true;
   while (styling->LoadsInFlight() && scheduling_.RunExternalTask()) {}
@@ -233,6 +235,16 @@ bool PageLoad::LoadFrame(BrowsingContext& target, const std::string& url,
 #endif
   resource_network::PerformHttp(owners.resources, method, url, headers, requestBody,
       &http, resource_network::RedirectMode::Follow, options);
+  return CommitFrameResponse(target, url, http, origin, qpc);
+}
+bool PageLoad::CommitFrameResponse(BrowsingContext& target, const std::string& url,
+                                   const resource_network::HttpResult& http,
+                                   double origin, double qpc) {
+  Owners owners{cx_, target.page, *target.environment, *target.document, *target.interaction,
+                target.resources->Resources(), *target.platform};
+  JSAutoRealm realm(owners.cx, owners.page);
+  std::string body;
+  uint32_t executed = 0;
   // Commit the response URL, not the pre-redirect request URL. This is also
   // the source for Location, origin checks and relative child resources.
   if (http.status == 204 || http.status == 205) return true;
@@ -286,7 +298,7 @@ bool PageLoad::LoadFrameHtml(BrowsingContext& target, const std::string& html) {
   // An about:srcdoc document inherits its creator's policies.
   if (target.security) {
     target.security->Reset();
-    if (target.parent && target.parent->security) target.security->InheritFrom(*target.parent->security);
+    if (target.security && target.parent && target.parent->security) target.security->InheritFrom(*target.parent->security);
   }
   if (target.trusted) target.trusted->ResetCreatedNames();
   JS::RootedString markup(owners.cx, JS_NewStringCopyUTF8N(owners.cx,

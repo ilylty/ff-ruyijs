@@ -48,6 +48,7 @@ class PageLoad final {
            execution_scheduling::Realm& scheduling, Frames& frames)
       : cx_(cx), checkpoint_(checkpoint), top_(top), resources_(resources),
         scheduling_(scheduling), frames_(frames) {}
+  ~PageLoad();
   static bool ScriptPort(void*, document_model::Realm&, interaction::Realm&,
       browser_environment::Environment&, JS::HandleObject, JS::HandleObject, bool);
   static bool FormDataPort(void*, document_model::Realm&,
@@ -120,6 +121,8 @@ class PageLoad final {
   // `load`, as Firefox does during insertion.
   bool CompleteBlankFrame(BrowsingContext& target);
  private:
+  bool CommitFrameResponse(BrowsingContext& target, const std::string& url,
+                           const resource_network::HttpResult& http, double origin, double qpc);
   bool IsolateCrossSiteFrame(BrowsingContext& target, const std::string& url);
   bool RecordFrameNavigation(BrowsingContext& target, const std::string& url,
                              const resource_network::HttpResult& http, double origin, double responseEnd, double qpc);
@@ -187,7 +190,7 @@ class PageLoad final {
   bool Source(Owners& owners, JS::HandleObject script, const std::string& base,
               JS::MutableHandleString code, std::string* filename, bool* defer,
               bool* load_error = nullptr, bool* module = nullptr,
-              bool* inline_module = nullptr);
+              bool* inline_module = nullptr, bool skip_csp = false);
   static JSString* ScriptBody(JSContext*, const resource_network::HttpResult&);
   // Speculative preload (donor nsHtml5SpeculativeLoad): the markup's classic
   // script URLs are fetched in parallel from this Context's
@@ -213,8 +216,11 @@ class PageLoad final {
   bool PreloadPending(const std::string& key) const;
   static void FinishPreload(void* slot, resource_network::AsyncHttpResult&& result) noexcept;
   // The URL a dynamically inserted external classic script will fetch, when
-  // its fetch may start before the delivery task (no enforced CSP).
-  bool DynamicPreloadUrl(Owners&, JS::HandleObject script, const std::string& base, std::string* url);
+  // its fetch may start before the delivery task. Runs CSP AllowScript once
+  // upfront when a security owner exists so enforced-CSP documents still fetch
+  // dynamically inserted classic scripts asynchronously without double-reporting.
+  bool DynamicPreloadUrl(Owners&, JS::HandleObject script, const std::string& base,
+                         std::string* url, bool* eligible, bool* csp_checked, bool* csp_blocked);
   // |position| places an inline parser script at its document line/column.
   bool Execute(Owners& owners, JS::HandleObject script, JS::HandleString code,
                const std::string& filename, uint32_t* executed, int phase = 0,
@@ -227,6 +233,23 @@ class PageLoad final {
   JSContext* cx_;
   Checkpoint checkpoint_;
   resource_network::AsyncHttp* transport_ = nullptr;
+  struct FrameFetch {
+    PageLoad* loader = nullptr;
+    const document_model::Realm* document = nullptr;
+    uint64_t id = 0;
+    std::string url;
+    double origin = 0;
+    double qpc = 0;
+    bool done = false;
+    resource_network::HttpResult http;
+    std::shared_ptr<resource_network::AsyncHttpSource> source;
+    resource_network::AsyncHttpTicket ticket;
+  };
+  static void FinishFrameFetch(void* opaque, resource_network::AsyncHttpResult&& result) noexcept;
+  void CancelFrameFetch(uint64_t id) noexcept;
+  bool HasInFlightFrameFetch() const noexcept;
+  std::map<uint64_t, std::shared_ptr<FrameFetch>> frameFetches_;
+  uint64_t nextFrameFetch_ = 0;
   std::map<std::string, std::shared_ptr<Preload>> preloads_;
   TopLevel& top_;
   resource_network::Model& resources_;

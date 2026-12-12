@@ -78,7 +78,14 @@ class Realm final {
   static bool IsWorkerNetworkFrame(std::string_view frame) {
     return !frame.empty() && (frame[0] == 'N' || frame[0] == 'C');
   }
+  struct WorkerNetworkReply {
+    std::shared_ptr<void> target;
+    void (*send)(void*, std::string&&) noexcept = nullptr;
+    void (*fail)(void*) noexcept = nullptr;
+  };
   bool WorkerNetworkRequest(std::string_view frame, std::string* reply);
+  bool WorkerNetworkRequestAsync(std::string_view frame, WorkerNetworkReply sink,
+                                 bool* deferred, std::string* syncReply);
   // The same installer sequence as Install, run against a child realm's own
   // PageHelpers / Interaction owners and this realm's own global.
   bool InstallInto(PageHelpers& helpers, interaction::Realm& events);

@@ -75,7 +75,7 @@ JSString* PageLoad::ScriptBody(JSContext* cx, const resource_network::HttpResult
 }
 bool PageLoad::Source(Owners& owners, JS::HandleObject script, const std::string& base,
                       JS::MutableHandleString code, std::string* filename, bool* defer,
-                      bool* load_error, bool* module, bool* inline_module) {
+                      bool* load_error, bool* module, bool* inline_module, bool skip_csp) {
   JSContext* cx = owners.cx;
   code.set(nullptr);
   if (defer) *defer = false;
@@ -168,7 +168,7 @@ bool PageLoad::Source(Owners& owners, JS::HandleObject script, const std::string
     *defer = async.isNull() && !deferred.isNull();
   }
   if (reference.rfind("//", 0) == 0) reference = base.substr(0, base.find("://") + 1) + reference;
-  if (!reference.empty() && resource_network::ResolveURL(base, reference, &url) && security) {
+  if (!skip_csp && !reference.empty() && resource_network::ResolveURL(base, reference, &url) && security) {
     // CSP is checked before the request: a blocked script is never fetched and
     // its element gets `error`, as a failed load.
     bool allowed = true;

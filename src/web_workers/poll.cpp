@@ -33,6 +33,55 @@ bool State::Schedule(double delay) {
   if (!task(taskContext, pollTask, delay)) return false;
   scheduled = true; return true;
 }
+bool DispatchServiceRequest(JSContext* cx, WorkerRecord& record, std::string_view payload) {
+  if (!record.service.owner || (!record.service.request && !record.service.requestAsync)) {
+    record.Stop();
+    if (!JS_IsExceptionPending(cx)) WebKit::Fail(cx, "Worker service failed");
+    return false;
+  }
+  std::string reply;
+  bool deferred = false;
+  bool ok = false;
+  if (record.service.requestAsync) {
+    ServiceReply sink;
+    sink.target = record.replyGate;
+    sink.send = [](void* target, std::string&& response) noexcept {
+      auto* gate = static_cast<WorkerRecord::ReplyGate*>(target);
+      if (!gate || !gate->record || gate->record->terminated) return;
+      WorkerRecord& rec = *gate->record;
+      response.insert(response.begin(), kServiceReply);
+      if (!rec.process.Queue(std::move(response))) {
+        rec.Stop();
+        return;
+      }
+      rec.awaiting = true;
+      rec.waited = 0;
+      rec.patience = WorkerRecord::kPatienceMs;
+      if (rec.owner) rec.owner->Schedule(0);
+    };
+    sink.fail = [](void* target) noexcept {
+      auto* gate = static_cast<WorkerRecord::ReplyGate*>(target);
+      if (gate && gate->record) gate->record->Stop();
+    };
+    ok = record.service.requestAsync(record.service.owner.get(), payload, std::move(sink),
+                                     &deferred, &reply);
+  } else {
+    ok = record.service.request(record.service.owner.get(), payload, &reply);
+  }
+  if (!ok) {
+    record.Stop();
+    if (!JS_IsExceptionPending(cx)) WebKit::Fail(cx, "Worker service failed");
+    return false;
+  }
+  if (deferred) return true;
+  reply.insert(reply.begin(), kServiceReply);
+  if (!record.process.Queue(std::move(reply))) {
+    record.Stop();
+    if (!JS_IsExceptionPending(cx)) WebKit::Fail(cx, "Worker service failed");
+    return false;
+  }
+  return true;
+}
 bool Poll(JSContext* cx, unsigned argc, JS::Value* vp) {
   auto args = JS::CallArgsFromVp(argc, vp);
   auto& state = *static_cast<State*>(WebKit::Owner(args));
@@ -82,17 +131,7 @@ bool Poll(JSContext* cx, unsigned argc, JS::Value* vp) {
     JS::RootedValue data(cx);
     if (!frame.empty() && frame[0] == kServiceRequest) {
       auto* record = Record(target);
-      std::string reply;
-      ok = record->service.owner && record->service.request &&
-           record->service.request(record->service.owner.get(), std::string_view(frame).substr(1), &reply);
-      if (ok) {
-        reply.insert(reply.begin(), kServiceReply);
-        ok = record->process.Queue(std::move(reply));
-      }
-      if (!ok) {
-        record->Stop();
-        if (!JS_IsExceptionPending(cx)) WebKit::Fail(cx, "Worker service failed");
-      }
+      ok = DispatchServiceRequest(cx, *record, std::string_view(frame).substr(1));
     } else if (!frame.empty() && frame[0] == kBroadcastFrame) {
       ok = RouteBroadcast(state, frame, Record(target));
     } else if (frame == std::string(1, '\x04')) ok = state.events->Fire(target, "error", false, false);
