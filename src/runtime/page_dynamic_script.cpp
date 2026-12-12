@@ -4,8 +4,9 @@
 // table parser scripts use) and delivered by a task once its response arrived,
 // so the inserting script and other fetches are not held for the network, as
 // in Firefox. Delivery order is completion order (force-async scripts). A
-// frame's fetch runs on its own request context's source. With an enforced CSP
-// the original synchronous preparation is kept unchanged.
+// frame's fetch runs on its own request context's source. CSP AllowScript runs
+// once before starting the background fetch (and is skipped in Source on the
+// preload path) so enforced-CSP documents also fetch asynchronously.
 #include "runtime/page_load.h"
 #include "runtime/browsing_context.h"
 #include "document_model/realm.h"
@@ -48,9 +49,17 @@ bool PageLoad::Dynamic(Owners& owners,JS::HandleObject script,bool external) {
   resource_network::Realm* frame=nullptr;
   if(BrowsingContext* context=Find(owners.document);context&&context->resources&&
      &context->resources->Resources()!=&resources_)frame=context->resources.get();
-  const bool background=external&&DynamicPreloadUrl(owners,script,base,&url)&&
-      (StartPreload(url,frame),PreloadPending(PreloadKey(owners.resources,url)));
-  if(!background&&!Source(owners,script,base,&code,&filename,&defer,&failed))return false;
+  bool eligible = false, csp_checked = false, csp_blocked = false;
+  if (external && !DynamicPreloadUrl(owners, script, base, &url, &eligible, &csp_checked, &csp_blocked))
+    return false;
+  const bool background = external && eligible && !csp_blocked &&
+      (StartPreload(url, frame), PreloadPending(PreloadKey(owners.resources, url)));
+  if (csp_blocked) {
+    failed = true;
+  } else if (!background && !Source(owners, script, base, &code, &filename, &defer, &failed,
+                                    nullptr, nullptr, csp_checked)) {
+    return false;
+  }
   if(!external){uint32_t count=0;return !code||Execute(owners,script,code,filename,&count,1,{},"injectedScript");}
   JS::RootedObject data(cx,JS_NewObjectWithGivenProto(cx,&kTask,nullptr));
   JS::RootedString name(cx,JS_NewStringCopyN(cx,filename.data(),filename.size()));
@@ -108,7 +117,8 @@ bool PageLoad::DeliverDynamic(JSContext* cx,unsigned argc,JS::Value* vp) {
     if(!environment.URL(&href)||!href.isString())return false;
     JS::RootedString baseValue(cx,href.toString()),code(cx);
     std::string base,filename;bool defer=false,failed=false;
-    if(!ToUTF8(cx,baseValue,&base)||!loader.Source(owners,script,base,&code,&filename,&defer,&failed))return false;
+    if(!ToUTF8(cx,baseValue,&base)||
+       !loader.Source(owners,script,base,&code,&filename,&defer,&failed,nullptr,nullptr,true))return false;
     if(!code)return !failed||events.Fire(script,"error",false,false);
     uint32_t count=0;
     return loader.Execute(owners,script,code,filename,&count,2)&&events.Fire(script,"load",false,false);
@@ -120,9 +130,11 @@ bool PageLoad::DeliverDynamic(JSContext* cx,unsigned argc,JS::Value* vp) {
   return ToUTF8(cx,name,&filename)&&loader.Execute(owners,script,code,filename,&count,2)&&
       events.Fire(script,"load",false,false);
 }
-bool PageLoad::DynamicPreloadUrl(Owners& owners,JS::HandleObject script,const std::string& base,std::string* url){
+bool PageLoad::DynamicPreloadUrl(Owners& owners,JS::HandleObject script,const std::string& base,
+                                 std::string* url,bool* eligible,bool* csp_checked,bool* csp_blocked){
+  *eligible=false;*csp_checked=false;*csp_blocked=false;
   BrowsingContext* context=Find(owners.document);
-  if(!transport_||!context||(context->security&&context->security->Enforcing()))return false;
+  if(!transport_||!context)return true;
   JSContext* cx=owners.cx;
   JS::RootedValue type(cx),skip(cx),src(cx);
   std::string text,reference;
@@ -130,10 +142,19 @@ bool PageLoad::DynamicPreloadUrl(Owners& owners,JS::HandleObject script,const st
      !owners.document.ScriptAttribute(script,u"src",&src))return false;
   if(type.isString()){JS::RootedString value(cx,type.toString());if(!ToUTF8(cx,value,&text))return false;}
   // Classic scripts only (a module is fetched by the module owner).
-  if(!ruyijs::domain::document_model::script_classic<char>(text)||!skip.isNull()||!src.isString())return false;
+  if(!ruyijs::domain::document_model::script_classic<char>(text)||!skip.isNull()||!src.isString())return true;
   JS::RootedString value(cx,src.toString());
-  if(!ToUTF8(cx,value,&reference)||reference.empty())return false;
+  if(!ToUTF8(cx,value,&reference)||reference.empty())return true;
   if(reference.rfind("//",0)==0)reference=base.substr(0,base.find("://")+1)+reference;
-  return resource_network::ResolveURL(base,reference,url);
+  if(!resource_network::ResolveURL(base,reference,url))return true;
+  if(context->security){
+    bool allowed=true;
+    JS::RootedString none(cx);
+    if(!context->security->AllowScript(script,url,none,false,&allowed))return false;
+    *csp_checked=true;
+    if(!allowed){*csp_blocked=true;return true;}
+  }
+  *eligible=true;
+  return true;
 }
 }

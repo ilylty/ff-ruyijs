@@ -114,15 +114,7 @@ bool PollShared(State& state, bool* delivered) {
     state.serviceCursor = (state.serviceCursor + i + 1) % state.sharedWorkers.size();
     *delivered = true;
     if (!frame.empty() && frame[0] == kServiceRequest) {
-      std::string reply;
-      if (!entry.record.service.owner || !entry.record.service.request ||
-          !entry.record.service.request(entry.record.service.owner.get(), std::string_view(frame).substr(1), &reply)) {
-        entry.record.Stop();
-        if (!JS_IsExceptionPending(cx)) WebKit::Fail(cx, "Worker service failed");
-        return false;
-      }
-      reply.insert(reply.begin(), kServiceReply);
-      return entry.record.process.Queue(std::move(reply));
+      return DispatchServiceRequest(cx, entry.record, std::string_view(frame).substr(1));
     }
     if (!frame.empty() && frame[0] == kBroadcastFrame) return RouteBroadcast(state, frame, &entry.record);
     if (frame == std::string(1, '\x04')) {

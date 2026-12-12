@@ -27,8 +27,12 @@ struct Budget {
   std::unordered_map<uint32_t, struct WorkerRecord*> ports;
 };
 struct WorkerRecord {
+  struct ReplyGate {
+    WorkerRecord* record = nullptr;
+  };
   WorkerRecord(State* value, std::shared_ptr<Budget> capacity)
-      : owner(value), budget(std::move(capacity)) { ++budget->active; }
+      : owner(value), budget(std::move(capacity)),
+        replyGate(std::make_shared<ReplyGate>(ReplyGate{this})) { ++budget->active; }
   ~WorkerRecord() {
     Stop();
     for (const auto id : ports) budget->ports.erase(id);
@@ -42,6 +46,7 @@ struct WorkerRecord {
   std::vector<uint32_t> ports;
   Process process;
   Service service;
+  std::shared_ptr<ReplyGate> replyGate;
   bool terminated = false;
   uint64_t workerId = 0, parentSequence = 0, childSequence = 0;
   WorkerMessageToken lastIncoming;
@@ -53,6 +58,7 @@ struct WorkerRecord {
   bool awaiting = true;
   double waited = 0, patience = kPatienceMs;
   void Stop() {
+    if (replyGate) replyGate->record = nullptr;
     if (!terminated) { terminated = true; --budget->active; }
     process.Stop();
     service = {};
@@ -157,6 +163,7 @@ struct State {
 extern const JSClass kWorkerClass, kSharedWorkerClass;
 WorkerRecord* Receiver(JSContext*, const JS::CallArgs&, JS::MutableHandleObject);
 bool Poll(JSContext*, unsigned, JS::Value*);
+bool DispatchServiceRequest(JSContext*, WorkerRecord&, std::string_view payload);
 bool PollServices(State&, bool* delivered);
 bool RouteBroadcast(State&, std::string_view frame, const void* from);
 void JoinGroup(State&);

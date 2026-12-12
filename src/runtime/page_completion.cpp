@@ -10,12 +10,32 @@
 #include "js/CallArgs.h"
 #include "js/Object.h"
 #include "js/Realm.h"
+#include <chrono>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace ruyijs {
 namespace {
-// A frame navigation task uses the same shape (Url set), so the parent's
-// completion reads it as the child's pending token through CompletionPending.
-enum Slot { Loader, Page, Document, Generation, Frame, Done, Callback, Url, Count };
+constexpr uint32_t kMaxFrameNavigationDepth = 8;
+double NowQpcMs() {
+#ifdef _WIN32
+  LARGE_INTEGER counter{}, frequency{};
+  QueryPerformanceCounter(&counter);
+  QueryPerformanceFrequency(&frequency);
+  return double(counter.QuadPart) * 1000 / double(frequency.QuadPart);
+#else
+  return std::chrono::duration<double, std::milli>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
+}
+// A frame navigation task uses the same shape (Url/FetchId set), so the
+// parent's completion reads it as the child's pending token through
+// CompletionPending.
+enum Slot { Loader, Page, Document, Generation, Frame, Done, Callback, Url, FetchId, Count };
 const JSClass kCompletion = {"Document completion task", JSCLASS_HAS_RESERVED_SLOTS(Count)};
 bool CompletionPending(JSContext* cx, JS::HandleObject task, execution_scheduling::Realm& scheduling) {
   if (JS::GetReservedSlot(task, Done).toBoolean()) return false;
@@ -40,6 +60,7 @@ bool PageLoad::QueueCompletion(Owners& owners, bool frame, JS::MutableHandleObje
   JS::SetReservedSlot(task, Frame, JS::BooleanValue(frame));
   JS::SetReservedSlot(task, Done, JS::BooleanValue(false));
   JS::SetReservedSlot(task, Callback, JS::ObjectValue(*callback));
+  JS::SetReservedSlot(task, FetchId, JS::DoubleValue(0));
   js::SetFunctionNativeReserved(callback, 0, JS::ObjectValue(*task));
   if (!scheduling_.PostTask(callback)) return false;
   if (auto* context = Find(owners.document)) context->loadCompletion = task;
@@ -63,10 +84,31 @@ bool PageLoad::Complete(JS::HandleObject task) {
     auto& loader = *static_cast<PageLoad*>(context);
     return CompletionPending(loader.cx_, candidate, loader.scheduling_);
   };
-  if (frames_.LoadEventsPending(*target, pending, this)) {
-    JS::RootedObject callback(cx_, &JS::GetReservedSlot(task, Callback).toObject());
-    return scheduling_.PostTask(callback);
-  }
+  auto waitForChildFrames = [&](bool* deferred) -> bool {
+    *deferred = false;
+    while (frames_.LoadEventsPending(*target, pending, this)) {
+      if (!HasInFlightFrameFetch()) {
+        JS::RootedObject callback(cx_, &JS::GetReservedSlot(task, Callback).toObject());
+        *deferred = true;
+        return scheduling_.PostTask(callback);
+      }
+      const auto step = scheduling_.RunExternalOrDueTask();
+      if (!CompletionPending(cx_, task, scheduling_)) {
+        *deferred = true;
+        return true;
+      }
+      if (step == execution_scheduling::Realm::ExternalStep::TaskDue ||
+          step == execution_scheduling::Realm::ExternalStep::Idle) {
+        JS::RootedObject callback(cx_, &JS::GetReservedSlot(task, Callback).toObject());
+        *deferred = true;
+        return scheduling_.PostTask(callback);
+      }
+    }
+    return true;
+  };
+  bool deferred = false;
+  if (!waitForChildFrames(&deferred)) return false;
+  if (deferred) return true;
   JS::RootedObject page(cx_, &JS::GetReservedSlot(task, Page).toObject());
   JSAutoRealm realm(cx_, page);
   Owners owners = OwnersOf(*target, page);
@@ -76,24 +118,23 @@ bool PageLoad::Complete(JS::HandleObject task) {
   // event waits: once another task falls due (a page timer), this task queues
   // itself behind it and the event loop runs it first (#31).
   auto* styling = target->styling.get();
+  bool externalIdle = false;
   while ((!frame && document.ImageLoadsPending()) || (styling && styling->LoadsInFlight())) {
     const auto step = scheduling_.RunExternalOrDueTask();
     if (!CompletionPending(cx_, task, scheduling_)) return true;
-    if (step == execution_scheduling::Realm::ExternalStep::Idle) break;
+    if (step == execution_scheduling::Realm::ExternalStep::Idle) { externalIdle = true; break; }
     if (step == execution_scheduling::Realm::ExternalStep::TaskDue) {
       JS::RootedObject callback(cx_, &JS::GetReservedSlot(task, Callback).toObject());
       return scheduling_.PostTask(callback);
     }
   }
   if (!CompletionPending(cx_, task, scheduling_)) return true;
-  if (styling && styling->LoadsPending()) {  // an arrived sheet's task runs first
+  if (styling && styling->LoadsPending() && !(externalIdle && styling->LoadsInFlight())) {  // an arrived sheet's task runs first
     JS::RootedObject callback(cx_, &JS::GetReservedSlot(task, Callback).toObject());
     return scheduling_.PostTask(callback);
   }
-  if (frames_.LoadEventsPending(*target, pending, this)) {
-    JS::RootedObject callback(cx_, &JS::GetReservedSlot(task, Callback).toObject());
-    return scheduling_.PostTask(callback);
-  }
+  if (!waitForChildFrames(&deferred)) return false;
+  if (deferred) return true;
   JS::SetReservedSlot(task, Done, JS::BooleanValue(true));
   const uint64_t generation = document.ScriptGeneration();
   JS::RootedObject object(cx_, document.document());
@@ -109,8 +150,64 @@ bool PageLoad::Complete(JS::HandleObject task) {
   return !frame || document.ScriptGeneration() != generation ||
          scheduling_.Retired(page) || FireFrameElementLoad(*target);
 }
+PageLoad::~PageLoad() {
+  for (auto& [id, fetch] : frameFetches_) {
+    fetch->loader = nullptr;
+    if (fetch->source) resource_network::CancelAsyncHttp(fetch->source, fetch->ticket);
+  }
+  frameFetches_.clear();
+}
+void PageLoad::CancelFrameFetch(uint64_t id) noexcept {
+  if (!id) return;
+  auto it = frameFetches_.find(id);
+  if (it == frameFetches_.end()) return;
+  it->second->loader = nullptr;
+  if (it->second->source) resource_network::CancelAsyncHttp(it->second->source, it->second->ticket);
+  frameFetches_.erase(it);
+}
+bool PageLoad::HasInFlightFrameFetch() const noexcept {
+  for (const auto& [id, fetch] : frameFetches_) {
+    if (!fetch->done) return true;
+  }
+  return false;
+}
+void PageLoad::FinishFrameFetch(void* opaque, resource_network::AsyncHttpResult&& result) noexcept {
+  auto& fetch = *static_cast<FrameFetch*>(opaque);
+  if (!fetch.loader) return;
+  PageLoad& loader = *fetch.loader;
+  auto it = loader.frameFetches_.find(fetch.id);
+  if (it == loader.frameFetches_.end()) return;
+  fetch.done = true;
+  if (result.outcome == resource_network::AsyncHttpOutcome::Http) {
+    fetch.http = std::move(result.response);
+  } else {
+    fetch.http = {};
+  }
+  BrowsingContext* target = loader.Find(*fetch.document);
+  if (!target || !loader.frames_.Live(*target) || !target->loadCompletion) {
+    loader.frameFetches_.erase(it);
+    return;
+  }
+  JSAutoRealm realm(loader.cx_, target->page);
+  JS::RootedObject task(loader.cx_, target->loadCompletion);
+  if (!CompletionPending(loader.cx_, task, loader.scheduling_) ||
+      uint64_t(JS::GetReservedSlot(task, FetchId).toNumber()) != fetch.id) {
+    loader.frameFetches_.erase(it);
+    return;
+  }
+  JS::RootedObject callback(loader.cx_, &JS::GetReservedSlot(task, Callback).toObject());
+  if (!loader.scheduling_.PostTask(callback)) {
+    JS_ClearPendingException(loader.cx_);
+    loader.frameFetches_.erase(it);
+  }
+}
 bool PageLoad::QueueFrameLoad(BrowsingContext& target, const std::string& url) {
   JSAutoRealm realm(cx_, target.page);
+  if (target.loadCompletion) {
+    JS::RootedObject previous(cx_, target.loadCompletion);
+    const uint64_t prevId = uint64_t(JS::GetReservedSlot(previous, FetchId).toNumber());
+    CancelFrameFetch(prevId);
+  }
   JS::RootedObject task(cx_, JS_NewObjectWithGivenProto(cx_, &kCompletion, nullptr));
   JS::RootedFunction fn(cx_, js::NewFunctionWithReserved(cx_, DeliverFrameLoad, 0, 0,
                                                        "Frame navigation task"));
@@ -125,10 +222,48 @@ bool PageLoad::QueueFrameLoad(BrowsingContext& target, const std::string& url) {
   JS::SetReservedSlot(task, Done, JS::BooleanValue(false));
   JS::SetReservedSlot(task, Callback, JS::ObjectValue(*callback));
   JS::SetReservedSlot(task, Url, JS::StringValue(href));
+  JS::SetReservedSlot(task, FetchId, JS::DoubleValue(0));
   js::SetFunctionNativeReserved(callback, 0, JS::ObjectValue(*task));
-  if (!scheduling_.PostTask(callback)) return false;
   target.loadCompletion = task;
-  return true;
+  // Fetch the iframe document asynchronously on the Context's AsyncHttp
+  // transport so the parent document, sibling iframes, and other network
+  // requests run in parallel instead of blocking the JS thread.
+  if (depth_ < kMaxFrameNavigationDepth && transport_ && target.resources) {
+    if (auto asyncSource = target.resources->AsyncSource()) {
+      resource_network::HttpContext source;
+      if (target.resources->Resources().ReadHttpContext(&source)) {
+        resource_network::HttpOptions options;
+        options.initiator = "iframe";
+        options.navigation = true;
+        options.source = source.source;
+        options.site = source.site;
+        const auto started = scheduling_.Inspect();
+        auto fetch = std::make_shared<FrameFetch>();
+        fetch->loader = this;
+        fetch->document = target.document.get();
+        fetch->id = ++nextFrameFetch_;
+        fetch->url = url;
+        fetch->origin = started.epoch + started.now;
+        fetch->qpc = NowQpcMs();
+        fetch->source = asyncSource;
+        const std::string method = "GET";
+        const std::string emptyBody;
+        const resource_network::HeaderPairs emptyHeaders;
+        frameFetches_[fetch->id] = fetch;
+        if (resource_network::StartAsyncHttp(
+                asyncSource,
+                {method, url, emptyHeaders, emptyBody,
+                 resource_network::RedirectMode::Follow, options},
+                {fetch, FinishFrameFetch}, &fetch->ticket).code ==
+            resource_network::ErrorCode::None) {
+          JS::SetReservedSlot(task, FetchId, JS::DoubleValue(double(fetch->id)));
+          return true;
+        }
+        frameFetches_.erase(fetch->id);
+      }
+    }
+  }
+  return scheduling_.PostTask(callback);
 }
 bool PageLoad::DeliverFrameLoad(JSContext* cx, unsigned argc, JS::Value* vp) {
   auto args = JS::CallArgsFromVp(argc, vp);
@@ -145,6 +280,27 @@ bool PageLoad::RunFrameLoad(JS::HandleObject task) {
   BrowsingContext* target = Find(document);
   if (!target || !frames_.Live(*target) || target->loadCompletion.get() != task) return true;
   JS::SetReservedSlot(task, Done, JS::BooleanValue(true));
+  const uint64_t fetchId = uint64_t(JS::GetReservedSlot(task, FetchId).toNumber());
+  if (fetchId != 0) {
+    auto it = frameFetches_.find(fetchId);
+    if (it != frameFetches_.end()) {
+      auto fetch = std::move(it->second);
+      frameFetches_.erase(it);
+      if (depth_ >= kMaxFrameNavigationDepth) {
+        JS_ReportErrorASCII(cx_, "navigation nesting limit exceeded");
+        JS_ClearPendingException(cx_);
+        return true;
+      }
+      struct FrameDepth {
+        uint32_t& count;
+        explicit FrameDepth(uint32_t& c) : count(++c) {}
+        ~FrameDepth() { --count; }
+      } guard(depth_);
+      if (!CommitFrameResponse(*target, fetch->url, fetch->http, fetch->origin, fetch->qpc))
+        JS_ClearPendingException(cx_);
+      return true;
+    }
+  }
   JS::RootedString href(cx_, JS::GetReservedSlot(task, Url).toString());
   std::string url;
   if (!ToUTF8(cx_, href, &url)) return false;

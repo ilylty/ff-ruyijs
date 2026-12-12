@@ -39,6 +39,23 @@ bool Serve(void* owner, std::string_view input, std::string* output) {
   }
   return session.objectUrls->Request(input, output);
 }
+bool ServeAsync(void* owner, std::string_view input, web_workers::ServiceReply sink,
+                bool* deferred, std::string* output) {
+  *deferred = false;
+  auto& session = *static_cast<WorkerSession*>(owner);
+  if (input.substr(0,2)=="K1") return session.caches && session.caches->Request(input,output);
+  if (input.size()>1 && input[0]=='F') return session.fetches && session.fetches->Request(input,output);
+  if (resource_network::Realm::IsWorkerNetworkFrame(input)) {
+    auto* network = session.target->workerNetwork;
+    if (!network) {
+      JS_ReportErrorASCII(session.target->cx, "Worker network owner is not installed");
+      return false;
+    }
+    resource_network::Realm::WorkerNetworkReply bridge{std::move(sink.target), sink.send, sink.fail};
+    return network->WorkerNetworkRequestAsync(input, std::move(bridge), deferred, output);
+  }
+  return session.objectUrls->Request(input, output);
+}
 }
 void BindObjectUrlCreation(BrowsingContext& target) {
   target.platform->SetObjectUrlPorts(Origin, &target, web_media::IsObjectUrlSource);
@@ -57,6 +74,7 @@ void BindObjectUrlWorkers(BrowsingContext& target) {
     }
     result->owner = std::shared_ptr<WorkerSession>(session);
     result->request = Serve;
+    result->requestAsync = ServeAsync;
     return true;
   }, &target);
 }
