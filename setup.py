@@ -54,11 +54,14 @@ class BuildPython(build_py):
                 raise FileNotFoundError("Build the Linux runtime with tools/build_linux.py first")
             with executable.open("rb") as stream:
                 header = stream.read(20)
-            expected_machine = {
-                "x86_64": b"\x3e\x00",
-                "aarch64": b"\xb7\x00",
-                "riscv64": b"\xf3\x00",
-            }[tag.rsplit("_", 1)[-1]]
+            if tag.endswith("_x86_64"):
+                expected_machine = b"\x3e\x00"
+            elif tag.endswith("_aarch64"):
+                expected_machine = b"\xb7\x00"
+            elif tag.endswith("_riscv64"):
+                expected_machine = b"\xf3\x00"
+            else:
+                raise RuntimeError(f"unsupported Linux platform tag: {tag}")
             if header[:6] != b"\x7fELF\x02\x01" or header[18:20] != expected_machine:
                 raise RuntimeError(f"dist/js ELF header does not match {tag}")
             from bundle_linux import bundle
