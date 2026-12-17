@@ -138,7 +138,10 @@ def libraries(target):
         command(patchelf, '--set-rpath', '$ORIGIN:$ORIGIN/' + relative, binary)
     bundled = []
     for binary in binaries:
-        deps = command('ldd', binary)
+        proc = subprocess.run(['ldd', str(binary)], capture_output=True, text=True)
+        deps = proc.stdout.strip()
+        if proc.returncode != 0 and not deps:
+            raise subprocess.CalledProcessError(proc.returncode, proc.args, proc.stdout, proc.stderr)
         if 'not found' in deps:
             raise RuntimeError(f'Unresolved dependency of {binary}: {deps}')
         for line in deps.splitlines():
