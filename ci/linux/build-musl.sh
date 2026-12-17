@@ -34,6 +34,10 @@ case "$step" in
         ln -sfn "$(basename "$d")" "$(dirname "$d")/${arch}-unknown-linux-musl"
       fi
     done
+    if [ ! -f /usr/include/stb/stb_image.h ]; then
+      mkdir -p /usr/include/stb
+      curl -fsSL https://raw.githubusercontent.com/nothings/stb/master/stb_image.h -o /usr/include/stb/stb_image.h
+    fi
     "$CXX" --target="${arch}-unknown-linux-musl" -std=gnu++20 -x c++ -E - >/dev/null <<< '#include <version>'
     "$python" --version
     "$CXX" --version | head -1; rustc --version; cbindgen --version; cmake --version | head -1 ;;
