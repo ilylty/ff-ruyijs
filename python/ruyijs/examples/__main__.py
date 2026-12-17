@@ -14,7 +14,10 @@ EXAMPLES = {
     "akamai": ("akamai/akamai.py", "Akamai Bot Manager 3.x"),
     "datadome": ("DataDome/datadome.py", "DataDome 设备检测"),
     "creepjs": ("creepjs/creepjs.py", "CreepJS"),
+    "profiles": ("profiles/profiles.py", "能力档位、懒加载与 [Experimental] off/cobalt 资源裁剪"),
+    "proxy-routing": ("proxy_routing/proxy_routing.py", "TLS 前按 URL 分流代理 (proxy_rules) 与自定义 CA"),
     "truepeople": ("truepeople/truepeople.py", "TruePeopleSearch Cloudflare 托管质询"),
+    "turnstile": ("turnstile/turnstile.py", "Cloudflare Turnstile 交互质询与 siteverify"),
     "wildberries": ("wildberries/wildberries.py", "Wildberries 卖家页 wbaas 挑战与 risk_score"),
 }
 

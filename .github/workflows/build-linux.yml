@@ -8,7 +8,25 @@ name: Build (Linux)
 # tagged manylinux_2_39_x86_64. Called by wheels.yml; can also run on its own.
 on:
   workflow_call:
+    inputs:
+      runner:
+        type: string
+        default: ubuntu-24.04
+      arch:
+        type: string
+        default: x86_64
   workflow_dispatch:
+    inputs:
+      runner:
+        description: GitHub runner label
+        type: choice
+        options: [ubuntu-24.04, ubuntu-24.04-arm]
+        default: ubuntu-24.04
+      arch:
+        description: Target architecture
+        type: choice
+        options: [x86_64, aarch64]
+        default: x86_64
 
 permissions:
   contents: read
@@ -19,8 +37,8 @@ defaults:
 
 jobs:
   ruyijs-linux:
-    name: ruyijs (Linux x86_64)
-    runs-on: ubuntu-24.04
+    name: ruyijs (Linux ${{ inputs.arch || 'x86_64' }})
+    runs-on: ${{ inputs.runner || 'ubuntu-24.04' }}
     timeout-minutes: 300
     env:
       CC: clang-21
@@ -65,7 +83,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/cbindgen
-          key: cbindgen-0.29.4-linux
+          key: cbindgen-0.29.4-linux-${{ inputs.arch || 'x86_64' }}
 
       - name: Toolchain and libraries
         run: |
@@ -87,7 +105,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: obj/js-linux
-          key: firefox-js-linux-${{ steps.firefox.outputs.sha }}-${{ steps.donor-config.outputs.hash }}
+          key: firefox-js-linux-${{ inputs.arch || 'x86_64' }}-${{ steps.firefox.outputs.sha }}-${{ steps.donor-config.outputs.hash }}
 
       - name: Build SpiderMonkey
         if: steps.donor.outputs.cache-hit != 'true'
@@ -110,7 +128,7 @@ jobs:
           path: |
             build/necko
             build/necko-quic
-          key: necko-linux-${{ steps.firefox.outputs.sha }}-${{ hashFiles('runtime.json', 'tools/build_necko_linux.py', 'tools/build_neqo_linux.py', 'native/necko_posix/**') }}
+          key: necko-linux-${{ inputs.arch || 'x86_64' }}-${{ steps.firefox.outputs.sha }}-${{ hashFiles('runtime.json', 'tools/build_necko_linux.py', 'tools/build_neqo_linux.py', 'native/necko_posix/**') }}
 
       - name: Build the Necko helper
         run: ci/linux/build.sh necko
@@ -140,7 +158,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ruyijs-linux
+          name: ruyijs-linux-${{ inputs.arch || 'x86_64' }}
           path: wheelhouse/*.whl
           if-no-files-found: ignore
           retention-days: 14
@@ -149,7 +167,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: ruyijs-linux-logs
+          name: ruyijs-linux-${{ inputs.arch || 'x86_64' }}-logs
           path: |
             obj/js-linux/config.log
             build/linux/CMakeFiles/CMakeConfigureLog.yaml

@@ -1,0 +1,114 @@
+name: Build (Linux musl)
+
+# Quota-conscious on-demand musllinux_1_2 build inside Alpine 3.21 containers
+# for x86_64 and aarch64. Never runs automatically on push.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        default: ubuntu-24.04
+      arch:
+        type: string
+        default: x86_64
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: Target musl architecture
+        type: choice
+        options: [x86_64, aarch64]
+        default: x86_64
+
+permissions:
+  contents: read
+
+concurrency:
+  group: musl-${{ inputs.arch || 'x86_64' }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ruyijs-musl:
+    name: ruyijs (Linux musl ${{ inputs.arch || 'x86_64' }})
+    runs-on: ${{ inputs.runner || ((inputs.arch == 'aarch64') && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
+    container:
+      image: alpine:3.21
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Alpine toolchain and libraries
+        run: bash ci/linux/build-musl.sh deps
+
+      - name: Fetch Firefox (the submodule commit only)
+        id: firefox
+        run: |
+          sha=$(git ls-tree HEAD firefox | awk '{print $3}')
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          git init -q firefox
+          git -C firefox remote add origin https://github.com/mozilla-firefox/firefox.git
+          for attempt in 1 2 3; do
+            git -C firefox fetch --depth 1 --no-tags origin "$sha" && break
+            sleep 30
+          done
+          git -C firefox -c checkout.workers=0 checkout -q --detach FETCH_HEAD
+
+      - name: SpiderMonkey configuration
+        id: donor-config
+        run: echo "hash=$(sed -n '/^  donor)$/,/;;$/p' ci/linux/build-musl.sh | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore SpiderMonkey build
+        id: donor
+        uses: actions/cache/restore@v4
+        with:
+          path: obj/js-musl
+          key: firefox-js-musl-${{ inputs.arch || 'x86_64' }}-${{ steps.firefox.outputs.sha }}-${{ steps.donor-config.outputs.hash }}
+
+      - name: Build SpiderMonkey
+        if: steps.donor.outputs.cache-hit != 'true'
+        run: bash ci/linux/build-musl.sh donor
+
+      - name: Save SpiderMonkey build
+        if: steps.donor.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: obj/js-musl
+          key: ${{ steps.donor.outputs.cache-primary-key }}
+
+      - name: Build dist/js and libruyijs_client.so
+        run: bash ci/linux/build-musl.sh shell
+
+      - name: Restore NSS and Neqo builds
+        id: necko
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/necko
+            build/necko-quic
+          key: necko-musl-${{ inputs.arch || 'x86_64' }}-${{ steps.firefox.outputs.sha }}-${{ hashFiles('runtime.json', 'tools/build_necko_linux.py', 'tools/build_neqo_linux.py', 'native/necko_posix/**') }}
+
+      - name: Build the Necko helper
+        run: bash ci/linux/build-musl.sh necko
+
+      - name: Save NSS and Neqo builds
+        if: steps.necko.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/necko
+            build/necko-quic
+          key: ${{ steps.necko.outputs.cache-primary-key }}
+
+      - name: Build the musllinux wheel
+        run: bash ci/linux/build-musl.sh wheel
+
+      - name: Smoke test installed wheel
+        run: bash ci/linux/build-musl.sh test
+
+      - name: Upload the wheel
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ruyijs-linux-musl-${{ inputs.arch || 'x86_64' }}
+          path: wheelhouse/*.whl
+          if-no-files-found: ignore
+          retention-days: 14

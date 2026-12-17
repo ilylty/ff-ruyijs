@@ -16,6 +16,9 @@ case "$(uname -s)" in
   *) platform=linux ;;
 esac
 export MOZCONFIG="$here/$platform/mozconfig.$part"
+if [ -n "${TARGET_ARCH:-}" ] && [ -f "$here/$platform/mozconfig.$part.$TARGET_ARCH" ]; then
+  export MOZCONFIG="$here/$platform/mozconfig.$part.$TARGET_ARCH"
+fi
 [ -f "$MOZCONFIG" ] || { echo "no $MOZCONFIG" >&2; exit 1; }
 export MACH_NO_TERMINAL_FOOTER=1
 cd "$root/firefox"

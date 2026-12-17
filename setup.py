@@ -37,7 +37,7 @@ class BuildPython(build_py):
         super().run()
         project = Path(__file__).resolve().parent
         target = Path(self.build_lib) / "ruyijs/_runtime"
-        if tag == "win_amd64":
+        if tag in ("win_amd64", "win_arm64"):
             runtime = obtain_runtime(project)
             if target.exists():
                 validate(target)
@@ -45,17 +45,22 @@ class BuildPython(build_py):
                     raise ValueError(f"Build directory contains another runtime version: {target}")
             else:
                 shutil.copytree(runtime, target)
-        elif tag.startswith("manylinux"):
+        elif tag.startswith(("manylinux", "musllinux")):
             # dist/js, libruyijs_client.so and the NSS/Neqo helper built by
             # tools/build_linux.py and tools/build_necko_linux.py, made
-            # relocatable with every non-glibc library (tools/bundle_linux.py).
+            # relocatable with every non-libc library (tools/bundle_linux.py).
             executable = project / "dist/js"
             if not executable.is_file():
                 raise FileNotFoundError("Build the Linux runtime with tools/build_linux.py first")
             with executable.open("rb") as stream:
                 header = stream.read(20)
-            if header[:6] != b"\x7fELF\x02\x01" or header[18:20] != b"\x3e\x00":
-                raise RuntimeError("dist/js is not a little-endian x86_64 ELF executable")
+            expected_machine = {
+                "x86_64": b"\x3e\x00",
+                "aarch64": b"\xb7\x00",
+                "riscv64": b"\xf3\x00",
+            }[tag.rsplit("_", 1)[-1]]
+            if header[:6] != b"\x7fELF\x02\x01" or header[18:20] != expected_machine:
+                raise RuntimeError(f"dist/js ELF header does not match {tag}")
             from bundle_linux import bundle
             bundle(project, target)
         else:
@@ -128,20 +133,38 @@ def _install_darwin_helper(build_lib, project):
         dest.write_bytes(item.read_bytes())
 
 
+def _linux_libc_tag():
+    if any(Path("/lib").glob("ld-musl-*.so*")):
+        return "musllinux_1_2"
+    try:
+        major, minor = os.confstr("CS_GNU_LIBC_VERSION").split()[1].split(".")[:2]
+        return f"manylinux_{major}_{minor}"
+    except (OSError, ValueError, IndexError):
+        return "musllinux_1_2"
+
+
 def _platform_tag():
     machine = platform.machine().lower()
     if sys.maxsize <= 2 ** 32:
         raise RuntimeError("ruyijs requires 64-bit Python")
     if sys.platform == "win32" and machine in ("amd64", "x86_64"):
         return "win_amd64"
+    if sys.platform == "win32" and machine in ("arm64", "aarch64"):
+        return "win_arm64"
     if sys.platform == "darwin" and machine in ("arm64", "aarch64"):
         return "macosx_26_0_arm64"
-    if sys.platform.startswith("linux") and machine in ("x86_64", "amd64"):
-        # The bundle carries every library except glibc (tools/bundle_linux.py),
-        # so the floor is the glibc of the build host.
-        major, minor = os.confstr("CS_GNU_LIBC_VERSION").split()[1].split(".")[:2]
-        return f"manylinux_{major}_{minor}_x86_64"
-    raise RuntimeError("ruyijs wheels are built for Windows x64, macOS arm64 or Linux x86_64")
+    if sys.platform.startswith("linux"):
+        arch = {
+            "x86_64": "x86_64", "amd64": "x86_64",
+            "aarch64": "aarch64", "arm64": "aarch64",
+            "riscv64": "riscv64",
+        }.get(machine)
+        if arch:
+            return f"{_linux_libc_tag()}_{arch}"
+    raise RuntimeError(
+        "ruyijs wheels support Windows x64/arm64, macOS arm64, "
+        "and Linux x86_64/aarch64/riscv64 (glibc & musl)"
+    )
 
 
 class PlatformWheel(bdist_wheel):

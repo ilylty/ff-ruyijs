@@ -6,6 +6,10 @@
 python .\examples\akamai\akamai.py
 python .\examples\DataDome\datadome.py
 python .\examples\creepjs\creepjs.py
+python .\examples\profiles\profiles.py
+python .\examples\proxy_routing\proxy_routing.py
+python .\examples\truepeople\truepeople.py
+python .\examples\turnstile\turnstile.py
 python .\examples\wildberries\wildberries.py
 ```
 

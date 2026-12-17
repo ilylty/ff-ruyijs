@@ -1,0 +1,109 @@
+name: Build (Linux RISC-V 64)
+
+# Experimental quota-conscious cross-compile of SpiderMonkey + ruyijs shell
+# for riscv64-unknown-linux-gnu on Ubuntu 24.04 x86_64, with QEMU user-mode
+# smoke check. Never runs automatically on push.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-riscv64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ruyijs-riscv64:
+    name: ruyijs (Linux riscv64 cross)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install riscv64 cross-toolchain & QEMU
+        run: |
+          sudo dpkg --add-architecture riscv64
+          sudo sed -i 's/^Types: deb$/Types: deb\nArchitectures: amd64/' /etc/apt/sources.list.d/ubuntu.sources || true
+          sudo tee /etc/apt/sources.list.d/ubuntu-riscv64.sources >/dev/null <<'EOF'
+          Types: deb
+          URIs: http://ports.ubuntu.com/ubuntu-ports
+          Suites: noble noble-updates noble-security
+          Components: main universe
+          Architectures: riscv64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          EOF
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            clang-21 lld-21 llvm-21 cmake ninja-build pkg-config patchelf \
+            gcc-riscv64-linux-gnu g++-riscv64-linux-gnu qemu-user-static \
+            zlib1g-dev:riscv64 libffi-dev:riscv64 libssl-dev:riscv64 \
+            libfontconfig-dev:riscv64 libfreetype-dev:riscv64 libharfbuzz-dev:riscv64 \
+            libwebp-dev:riscv64 liblcms2-dev:riscv64
+          rustup target add riscv64gc-unknown-linux-gnu
+          command -v cbindgen >/dev/null || cargo install cbindgen --version 0.29.4 --locked
+
+      - name: Fetch Firefox (the submodule commit only)
+        id: firefox
+        run: |
+          sha=$(git ls-tree HEAD firefox | awk '{print $3}')
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          git init -q firefox
+          git -C firefox remote add origin https://github.com/mozilla-firefox/firefox.git
+          for attempt in 1 2 3; do
+            git -C firefox fetch --depth 1 --no-tags origin "$sha" && break
+            sleep 30
+          done
+          git -C firefox -c checkout.workers=0 checkout -q --detach FETCH_HEAD
+
+      - name: Restore SpiderMonkey riscv64 build
+        id: donor
+        uses: actions/cache/restore@v4
+        with:
+          path: obj/js-riscv64
+          key: firefox-js-riscv64-${{ steps.firefox.outputs.sha }}
+
+      - name: Cross-compile SpiderMonkey (riscv64)
+        if: steps.donor.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p obj/js-riscv64
+          cd obj/js-riscv64
+          CC="clang-21 --target=riscv64-linux-gnu" \
+          CXX="clang++-21 --target=riscv64-linux-gnu" \
+          AR=llvm-ar-21 RANLIB=llvm-ranlib-21 LLVM_OBJDUMP=llvm-objdump-21 \
+          HOST_CC=clang-21 HOST_CXX=clang++-21 \
+          PKG_CONFIG_PATH=/usr/lib/riscv64-linux-gnu/pkgconfig \
+            "$GITHUB_WORKSPACE/firefox/js/src/configure" \
+            --enable-project=js --target=riscv64-unknown-linux-gnu \
+            --enable-optimize --disable-debug --disable-tests --disable-jemalloc \
+            --enable-shared-js --with-system-zlib
+          make -j"$(nproc)"
+
+      - name: Save SpiderMonkey riscv64 build
+        if: steps.donor.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: obj/js-riscv64
+          key: ${{ steps.donor.outputs.cache-primary-key }}
+
+      - name: Cross-compile dist/js (riscv64) & verify via QEMU
+        run: |
+          CC="clang-21 --target=riscv64-linux-gnu" \
+          CXX="clang++-21 --target=riscv64-linux-gnu" \
+          PKG_CONFIG_PATH=/usr/lib/riscv64-linux-gnu/pkgconfig \
+          CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER=riscv64-linux-gnu-gcc \
+            python3 -B tools/build_linux.py --donor-obj obj/js-riscv64 --jobs "$(nproc)"
+          file dist/js
+          qemu-riscv64-static -L /usr/riscv64-linux-gnu dist/js -e "print('riscv64-ok:' + (1 + 1))"
+
+      - name: Upload riscv64 binary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ruyijs-linux-riscv64
+          path: |
+            dist/js
+            dist/libruyijs_client.so
+          if-no-files-found: ignore
+          retention-days: 14

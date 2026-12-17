@@ -1,0 +1,128 @@
+name: Build (Windows ARM64)
+
+# Quota-conscious on-demand Windows ARM64 build. Never runs automatically on push.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MOZILLABUILD_VERSION: "4.2.1"
+  MOZBUILD_STATE_PATH: C:\mozbuild
+  TARGET_ARCH: arm64
+
+defaults:
+  run:
+    shell: pwsh
+
+concurrency:
+  group: windows-arm64-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  firefox-windows-arm64:
+    name: Firefox ${{ matrix.part }} (Windows ARM64)
+    runs-on: windows-11-arm
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: js
+            path: obj/js
+          - part: browser
+            path: obj/firefox-parts
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch Firefox (the submodule commit only)
+        id: firefox
+        run: |
+          $sha = ((git ls-tree HEAD firefox) -split '\s+')[2]
+          "sha=$sha" >> $env:GITHUB_OUTPUT
+          git init -q firefox
+          git -C firefox remote add origin https://github.com/mozilla-firefox/firefox.git
+          foreach ($attempt in 1..3) {
+            git -C firefox fetch --depth 1 --no-tags origin $sha
+            if ($LASTEXITCODE -eq 0) { break }
+            Start-Sleep -Seconds 30
+          }
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          git -C firefox -c checkout.workers=0 checkout -q --detach FETCH_HEAD
+
+      - name: Restore ${{ matrix.part }} build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ matrix.path }}
+          key: firefox-${{ matrix.part }}-win-arm64-${{ steps.firefox.outputs.sha }}-${{ matrix.part == 'js' && hashFiles('ci/firefox/windows/mozconfig.js.arm64') || hashFiles('ci/firefox/windows/mozconfig.browser.arm64', 'ci/firefox/*') }}
+
+      - name: Install MozillaBuild
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $setup = "$env:RUNNER_TEMP\MozillaBuildSetup.exe"
+          Invoke-WebRequest "https://ftp.mozilla.org/pub/mozilla/libraries/win32/MozillaBuildSetup-$env:MOZILLABUILD_VERSION.exe" -OutFile $setup
+          Start-Process $setup -ArgumentList '/S' -Wait
+
+      - name: Build ${{ matrix.part }}
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          MOZILLABUILD: C:\mozilla-build\
+          MSYS2_PATH_TYPE: inherit
+          CHERE_INVOKING: "1"
+        run: |
+          $env:PATH = "C:\mozilla-build\bin;C:\mozilla-build\python3;C:\mozilla-build\msys2\usr\bin;$env:PATH"
+          & C:\mozilla-build\msys2\usr\bin\bash.exe --login -eo pipefail -c "TARGET_ARCH=arm64 bash ci/firefox/build.sh ${{ matrix.part }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload ${{ matrix.part }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: firefox-${{ matrix.part }}-windows-arm64
+          path: ${{ matrix.path }}
+          retention-days: 1
+
+  ruyijs-windows-arm64:
+    name: ruyijs (Windows ARM64)
+    needs: firefox-windows-arm64
+    runs-on: windows-11-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch Firefox (the submodule commit only)
+        run: |
+          $sha = ((git ls-tree HEAD firefox) -split '\s+')[2]
+          git init -q firefox
+          git -C firefox remote add origin https://github.com/mozilla-firefox/firefox.git
+          git -C firefox fetch --depth 1 --no-tags origin $sha
+          git -C firefox -c checkout.workers=0 checkout -q --detach FETCH_HEAD
+
+      - name: Download Firefox builds
+        uses: actions/download-artifact@v4
+        with:
+          pattern: firefox-*-windows-arm64
+          merge-multiple: true
+
+      - name: Build js.exe and ruyijs_client.dll
+        run: |
+          python tools/build.py --donor-obj obj/js --firefox-gfx-obj obj/firefox-parts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Windows ARM64 shell
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ruyijs-windows-arm64
+          path: |
+            dist/*
+            artifacts/build-runtime.json
+          if-no-files-found: ignore
+          retention-days: 14

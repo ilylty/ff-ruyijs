@@ -1,8 +1,11 @@
 name: Wheels
 
-# Builds the ruyijs wheels for Windows x64, macOS arm64 and Linux x86_64 from
-# the official Firefox release pinned by the firefox/ submodule. Every platform
-# uploads its wheel as an artifact of this run; releases are cut from them.
+# Builds the ruyijs wheels from the official Firefox release pinned by the
+# firefox/ submodule.
+#
+# Quota-saving policy:
+#   - `push` to main only builds the 3 core targets (Windows x64, macOS arm64, Linux x86_64).
+#   - Server/ARM/musl/RISC-V targets run only via manual `workflow_dispatch` selection.
 on:
   push:
     branches: [main]
@@ -14,9 +17,22 @@ on:
       - "examples/**"
       - "runtime.json"
   workflow_dispatch:
+    inputs:
+      target:
+        description: Platform group to build
+        type: choice
+        options:
+          - core
+          - linux-arm64
+          - linux-musl-x64
+          - linux-musl-arm64
+          - windows-arm64
+          - linux-riscv64
+          - all
+        default: core
 
 concurrency:
-  group: wheels-${{ github.ref }}
+  group: wheels-${{ github.ref }}-${{ inputs.target || 'core' }}
   cancel-in-progress: true
 
 permissions:
@@ -24,11 +40,47 @@ permissions:
 
 jobs:
   windows:
-    name: Windows
+    name: Windows x64
+    if: github.event_name == 'push' || inputs.target == 'core' || inputs.target == 'all'
     uses: ./.github/workflows/build-windows.yml
   macos:
-    name: macOS
+    name: macOS arm64
+    if: github.event_name == 'push' || inputs.target == 'core' || inputs.target == 'all'
     uses: ./.github/workflows/build-macos.yml
   linux:
-    name: Linux
+    name: Linux x86_64 (glibc)
+    if: github.event_name == 'push' || inputs.target == 'core' || inputs.target == 'all'
     uses: ./.github/workflows/build-linux.yml
+    with:
+      runner: ubuntu-24.04
+      arch: x86_64
+
+  linux-arm64:
+    name: Linux arm64 (glibc)
+    if: github.event_name == 'workflow_dispatch' && (inputs.target == 'linux-arm64' || inputs.target == 'all')
+    uses: ./.github/workflows/build-linux.yml
+    with:
+      runner: ubuntu-24.04-arm
+      arch: aarch64
+  linux-musl-x64:
+    name: Linux x86_64 (musl)
+    if: github.event_name == 'workflow_dispatch' && (inputs.target == 'linux-musl-x64' || inputs.target == 'all')
+    uses: ./.github/workflows/build-linux-musl.yml
+    with:
+      runner: ubuntu-24.04
+      arch: x86_64
+  linux-musl-arm64:
+    name: Linux arm64 (musl)
+    if: github.event_name == 'workflow_dispatch' && (inputs.target == 'linux-musl-arm64' || inputs.target == 'all')
+    uses: ./.github/workflows/build-linux-musl.yml
+    with:
+      runner: ubuntu-24.04-arm
+      arch: aarch64
+  windows-arm64:
+    name: Windows ARM64
+    if: github.event_name == 'workflow_dispatch' && (inputs.target == 'windows-arm64' || inputs.target == 'all')
+    uses: ./.github/workflows/build-windows-arm64.yml
+  linux-riscv64:
+    name: Linux riscv64 (Experimental cross)
+    if: github.event_name == 'workflow_dispatch' && (inputs.target == 'linux-riscv64' || inputs.target == 'all')
+    uses: ./.github/workflows/build-linux-riscv64.yml

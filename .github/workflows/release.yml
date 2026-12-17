@@ -1,0 +1,133 @@
+name: Release
+
+# Releases the 3 core platforms (Windows x64, macOS arm64, Linux x86_64)
+# automatically on `v*` tags, and lets you later append extra server/ARM/musl
+# platforms to an existing release via manual `workflow_dispatch`.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing or target release tag (e.g. v0.4.4)
+        type: string
+        required: true
+      target:
+        description: Platform group to build and upload
+        type: choice
+        options:
+          - core
+          - linux-arm64
+          - linux-musl-x64
+          - linux-musl-arm64
+          - windows-arm64
+          - linux-riscv64
+          - all
+        default: linux-arm64
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}-${{ inputs.target || 'core' }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows x64
+    if: github.event_name == 'push' || inputs.target == 'core' || inputs.target == 'all'
+    uses: ./.github/workflows/build-windows.yml
+
+  macos:
+    name: macOS arm64
+    if: github.event_name == 'push' || inputs.target == 'core' || inputs.target == 'all'
+    uses: ./.github/workflows/build-macos.yml
+
+  linux:
+    name: Linux x86_64 (glibc)
+    if: github.event_name == 'push' || inputs.target == 'core' || inputs.target == 'all'
+    uses: ./.github/workflows/build-linux.yml
+    with:
+      runner: ubuntu-24.04
+      arch: x86_64
+
+  linux-arm64:
+    name: Linux arm64 (glibc)
+    if: github.event_name == 'workflow_dispatch' && (inputs.target == 'linux-arm64' || inputs.target == 'all')
+    uses: ./.github/workflows/build-linux.yml
+    with:
+      runner: ubuntu-24.04-arm
+      arch: aarch64
+
+  linux-musl-x64:
+    name: Linux x86_64 (musl)
+    if: github.event_name == 'workflow_dispatch' && (inputs.target == 'linux-musl-x64' || inputs.target == 'all')
+    uses: ./.github/workflows/build-linux-musl.yml
+    with:
+      runner: ubuntu-24.04
+      arch: x86_64
+
+  linux-musl-arm64:
+    name: Linux arm64 (musl)
+    if: github.event_name == 'workflow_dispatch' && (inputs.target == 'linux-musl-arm64' || inputs.target == 'all')
+    uses: ./.github/workflows/build-linux-musl.yml
+    with:
+      runner: ubuntu-24.04-arm
+      arch: aarch64
+
+  windows-arm64:
+    name: Windows ARM64
+    if: github.event_name == 'workflow_dispatch' && (inputs.target == 'windows-arm64' || inputs.target == 'all')
+    uses: ./.github/workflows/build-windows-arm64.yml
+
+  linux-riscv64:
+    name: Linux riscv64 (Experimental cross)
+    if: github.event_name == 'workflow_dispatch' && (inputs.target == 'linux-riscv64' || inputs.target == 'all')
+    uses: ./.github/workflows/build-linux-riscv64.yml
+
+  publish:
+    name: Publish to GitHub Release
+    if: always() && (needs.windows.result == 'success' || needs.macos.result == 'success' || needs.linux.result == 'success' || needs.linux-arm64.result == 'success' || needs.linux-musl-x64.result == 'success' || needs.linux-musl-arm64.result == 'success' || needs.windows-arm64.result == 'success' || needs.linux-riscv64.result == 'success')
+    needs:
+      - windows
+      - macos
+      - linux
+      - linux-arm64
+      - linux-musl-x64
+      - linux-musl-arm64
+      - windows-arm64
+      - linux-riscv64
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          shopt -s globstar nullglob
+          files=(
+            dist-artifacts/*.whl
+            dist-artifacts/*.zip
+            dist-artifacts/wheelhouse/*.whl
+            dist-artifacts/build/ci-runtime/*.zip
+            dist-artifacts/dist/*
+          )
+          # Deduplicate paths while keeping only regular files
+          mapfile -t upload_files < <(printf '%s\n' "${files[@]}" | xargs -r realpath | sort -u)
+          if [ "${#upload_files[@]}" -eq 0 ]; then
+            echo "No release assets found to upload" >&2
+            exit 1
+          fi
+          ls -lh "${upload_files[@]}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${upload_files[@]}" --clobber
+          else
+            gh release create "$TAG" "${upload_files[@]}" --title "$TAG" --generate-notes
+          fi

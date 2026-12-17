@@ -16,7 +16,9 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from build_necko_linux import DEPENDENCIES
 
-GLIBC = re.compile(r'^(libc|libm|libdl|libpthread|librt|libresolv|libutil|libanl|libnss_\w+)\.so[.\d]*$')
+GLIBC = re.compile(
+    r'^(libc|libm|libdl|libpthread|librt|libresolv|libutil|libanl|libnss_\w+|ld-musl-[^.]*|libc\.musl-[^.]*)\.so[.\d]*$'
+)
 
 
 def command(*args):

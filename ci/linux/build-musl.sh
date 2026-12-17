@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Alpine Linux (musl) build of ruyijs against the Firefox 160.0 source in firefox/.
+# Intended for alpine:3.21 containers on x86_64 or aarch64:
+#   ci/linux/build-musl.sh deps|donor|shell|necko|wheel|test
+set -euo pipefail
+step="${1:?usage: build-musl.sh deps|donor|shell|necko|wheel|test}"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$root"
+firefox="${FIREFOX_SOURCE:-$root/firefox}"
+donor="${RUYIJS_DONOR_OBJ:-$root/obj/js-musl}"
+jobs="${JOBS:-$(nproc)}"
+export CC="${CC:-clang}" CXX="${CXX:-clang++}"
+objdump="${LLVM_OBJDUMP:-llvm-objdump}"
+python="${PYTHON:-python3}"
+
+case "$step" in
+  deps)
+    apk add --no-cache \
+      bash curl git tar xz cmake ninja pkgconf patchelf make perl \
+      clang llvm lld llvm-dev clang-dev \
+      rust cargo cbindgen \
+      python3 python3-dev py3-pip py3-packaging py3-setuptools py3-wheel \
+      libffi-dev zlib-dev fontconfig-dev freetype-dev harfbuzz-dev \
+      openssl-dev libwebp-dev lcms2-dev linux-headers
+    "$CXX" --version | head -1; rustc --version; cbindgen --version; cmake --version | head -1 ;;
+  donor)
+    mkdir -p "$donor"
+    cd "$donor"
+    PYTHON3="${DONOR_PYTHON:-$(command -v python3)}" LLVM_OBJDUMP="$objdump" \
+      "$firefox/js/src/configure" --enable-project=js \
+      --enable-optimize --disable-debug --disable-tests --disable-jemalloc \
+      --enable-shared-js --with-system-zlib
+    make -j"$jobs" ;;
+  shell)
+    "$python" -B tools/build_linux.py --donor-obj "$donor" --jobs "$jobs"
+    ls -l dist/js dist/libruyijs_client.so ;;
+  necko)
+    "$python" -B tools/build_necko_linux.py --firefox-source "$firefox" --jobs "$jobs" --http3
+    cat vendor/necko-derived/python/backend.json ;;
+  wheel)
+    "$python" -m pip wheel --no-deps --no-build-isolation --break-system-packages -w wheelhouse .
+    ls -l wheelhouse ;;
+  test)
+    venv="${RUNNER_TEMP:-/tmp}/wheel-test-musl"
+    rm -rf "$venv"
+    "$python" -m venv "$venv"
+    "$venv/bin/python" -m pip install --quiet --no-index wheelhouse/*.whl
+    cd "${RUNNER_TEMP:-/tmp}"
+    clean=(env -u PYTHONPATH -u RUYIJS_SHELL -u LD_LIBRARY_PATH)
+    "${clean[@]}" "$venv/bin/python" -c "import ruyijs; print(ruyijs.__version__, ruyijs.get_runtime_path())"
+    "${clean[@]}" "$venv/bin/python" "$root/ci/smoke_test.py"
+    "${clean[@]}" "$venv/bin/python" "$root/ci/helper_check.py" ;;
+  *)
+    echo "unknown step: $step" >&2; exit 1 ;;
+esac
