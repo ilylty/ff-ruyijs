@@ -144,8 +144,12 @@ def main():
     build = prepare(root, args.firefox_source.resolve())
     if args.prepare_only:
         return
+    rustflags = os.environ.get("RUSTFLAGS", "")
+    if any(Path("/lib").glob("ld-musl-*.so*")) and "crt-static" not in rustflags:
+        rustflags = f"{rustflags} -C target-feature=-crt-static".strip()
+    rustflags = f"{rustflags} -C link-arg=-Wl,-rpath,$ORIGIN".strip()
     env = dict(os.environ, NSS_DIR=str(root / "build/necko/source/nss"), NSS_PREBUILT="1",
-               RUSTFLAGS="-C link-arg=-Wl,-rpath,$ORIGIN")
+               RUSTFLAGS=rustflags)
     command = ["cargo", "build", "--release", "--offline", "-j", str(args.jobs)]
     if (root / "native/necko_posix/quic/Cargo.lock").is_file():
         command.append("--locked")
