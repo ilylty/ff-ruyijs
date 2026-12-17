@@ -110,6 +110,7 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           shopt -s globstar nullglob
@@ -127,8 +128,8 @@ jobs:
             exit 1
           fi
           ls -lh "${upload_files[@]}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${upload_files[@]}" --clobber
+          if gh release view "$TAG" -R "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${upload_files[@]}" -R "$GH_REPO" --clobber
           else
-            gh release create "$TAG" "${upload_files[@]}" --title "$TAG" --generate-notes
+            gh release create "$TAG" "${upload_files[@]}" -R "$GH_REPO" --title "$TAG" --generate-notes
           fi
