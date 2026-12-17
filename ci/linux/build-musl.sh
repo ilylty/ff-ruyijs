@@ -19,11 +19,14 @@ case "$step" in
     apk add --no-cache \
       bash curl git tar xz cmake ninja pkgconf patchelf make perl \
       clang llvm lld llvm-dev clang-dev \
-      rustup cbindgen \
+      rustup \
       libffi-dev zlib-dev fontconfig-dev freetype-dev harfbuzz-dev \
       openssl-dev libwebp-dev lcms2-dev linux-headers
     if [ ! -x /root/.cargo/bin/rustc ]; then
       rustup-init -y --default-toolchain stable --profile minimal --no-modify-path
+    fi
+    if [ ! -x /root/.cargo/bin/cbindgen ]; then
+      cargo install cbindgen --version 0.29.4 --locked
     fi
     "$python" --version
     "$CXX" --version | head -1; rustc --version; cbindgen --version; cmake --version | head -1 ;;
