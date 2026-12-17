@@ -26,6 +26,26 @@ def command(*args):
     return subprocess.check_output(list(map(str, args)), text=True).strip()
 
 
+def add_rpath(patchelf, binary, extra):
+    """Prepend ``extra`` while keeping the ELF's existing RPATH.
+
+    Wheels such as ``cryptography`` ship private shared objects under a
+    ``*.libs`` directory and rely on a relative ``$ORIGIN/...`` RPATH to find
+    them (for example the hashed ``libgcc_s-<hash>.so.1``).  Overwriting the
+    RPATH with ``--set-rpath`` breaks those relative lookups; the isolated
+    helper (``python3 -I``) then cannot load the extension at all.
+    """
+    old = subprocess.run([patchelf, '--print-rpath', str(binary)],
+                         capture_output=True, text=True).stdout.strip()
+    entries = []
+    for item in old.split(':'):
+        if item and item not in entries:
+            entries.append(item)
+    if extra not in entries:
+        entries.insert(0, extra)
+    command(patchelf, '--set-rpath', ':'.join(entries), binary)
+
+
 def ignore(directory, names):
     return [name for name in names if name in ('__pycache__', 'test', 'tests', 'idlelib', 'tkinter', 'ensurepip')
             or name.endswith(('.pyc', '.pyo'))]
@@ -135,7 +155,7 @@ def libraries(target):
     lib.mkdir(exist_ok=True)
     for binary in binaries:
         relative = os.path.relpath(lib, binary.parent)
-        command(patchelf, '--set-rpath', '$ORIGIN:$ORIGIN/' + relative, binary)
+        add_rpath(patchelf, binary, '$ORIGIN:$ORIGIN/' + relative)
     bundled = []
     for binary in binaries:
         proc = subprocess.run(['ldd', str(binary)], capture_output=True, text=True)
@@ -156,7 +176,7 @@ def libraries(target):
             bundled.append(name)
     for binary in lib.iterdir():
         relative = os.path.relpath(lib, binary.parent)
-        command(patchelf, '--set-rpath', '$ORIGIN:$ORIGIN/' + relative, binary)
+        add_rpath(patchelf, binary, '$ORIGIN:$ORIGIN/' + relative)
     licenses = target / 'licenses/system'
     licenses.mkdir(parents=True, exist_ok=True)
     for name in bundled:
