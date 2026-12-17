@@ -18,7 +18,7 @@ case "$step" in
   deps)
     apk add --no-cache \
       bash curl git tar xz cmake ninja pkgconf patchelf make perl \
-      clang llvm lld llvm-dev clang-dev \
+      clang g++ llvm lld llvm-dev clang-dev \
       rustup \
       libffi-dev zlib-dev fontconfig-dev freetype-dev harfbuzz-dev \
       openssl-dev libwebp-dev lcms2-dev linux-headers
