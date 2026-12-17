@@ -54,7 +54,7 @@ case "$step" in
     "$python" -B tools/build_linux.py --donor-obj "$donor" --jobs "$jobs"
     ls -l dist/js dist/libruyijs_client.so ;;
   necko)
-    "$python" -B tools/build_necko_linux.py --firefox-source "$firefox" --jobs "$jobs" --http3
+    RUSTFLAGS="-C target-feature=-crt-static ${RUSTFLAGS:-}" "$python" -B tools/build_necko_linux.py --firefox-source "$firefox" --jobs "$jobs" --http3
     cat vendor/necko-derived/python/backend.json ;;
   wheel)
     "$python" -m pip install --quiet "setuptools>=77" wheel "packaging>=24"

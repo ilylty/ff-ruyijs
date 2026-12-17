@@ -163,7 +163,7 @@ def libraries(target):
             source = Path('/usr/share/doc') / package / 'copyright'
             if source.is_file():
                 shutil.copy2(source, licenses / (package + '-copyright'))
-        except subprocess.CalledProcessError:
+        except (subprocess.CalledProcessError, FileNotFoundError):
             pass
     return bundled
 
