@@ -28,6 +28,13 @@ case "$step" in
     if [ ! -x /root/.cargo/bin/cbindgen ]; then
       cargo install cbindgen --version 0.29.4 --locked
     fi
+    arch="$(uname -m)"
+    for d in /usr/include/c++/*/"${arch}-alpine-linux-musl" /usr/lib/gcc/"${arch}-alpine-linux-musl"; do
+      if [ -e "$d" ]; then
+        ln -sfn "$(basename "$d")" "$(dirname "$d")/${arch}-unknown-linux-musl"
+      fi
+    done
+    "$CXX" --target="${arch}-unknown-linux-musl" -std=gnu++20 -x c++ -E - >/dev/null <<< '#include <version>'
     "$python" --version
     "$CXX" --version | head -1; rustc --version; cbindgen --version; cmake --version | head -1 ;;
   donor)
