@@ -48,6 +48,7 @@ jobs:
             sleep 30
           done
           git -C firefox -c checkout.workers=0 checkout -q --detach FETCH_HEAD
+          rm -rf firefox/.git
 
       - name: SpiderMonkey configuration
         id: donor-config
