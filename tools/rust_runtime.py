@@ -99,7 +99,7 @@ def build(native):
         raise ValueError('donor must link exactly one ' + jsrust_name)
     version = subprocess.run([rustc, '--version'], capture_output=True, text=True, check=True).stdout
     # Same codegen as the rlibs that depend on it (compression_native/urlpattern).
-    target = 'x86_64-unknown-linux-gnu' if linux else 'x86_64-pc-windows-msvc'
+    target = native.donor.rust_target
     command = [rustc, '--edition=2021', '--target=' + target, '--crate-type=staticlib',
                '--crate-name=ruyijs_rust_runtime', '-C', 'opt-level=2', '-C', 'panic=abort',
                '-C', 'target-feature=-crt-static', '-C', 'codegen-units=1']

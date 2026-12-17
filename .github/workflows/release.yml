@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing or target release tag (e.g. v0.4.4)
+        description: Target GitHub Release tag to create or append assets to (e.g. v0.4.4); code comes from the dispatched branch/commit
         type: string
         required: true
       target:

@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
@@ -184,10 +185,18 @@ def bundle(project, target):
     bundled = libraries(target)
     python = target / 'vendor/necko-derived/python/bin/python3'
     compile_bytecode(python, next((python.parent.parent / 'lib').glob('python3.*')))
-    glibc = command('getconf', 'GNU_LIBC_VERSION')
+    try:
+        glibc = command('getconf', 'GNU_LIBC_VERSION')
+    except subprocess.CalledProcessError:
+        glibc = 'musl'
     has_quic = any(target.glob('vendor/necko-derived/python/lib/python*/site-packages/necko/libnecko_quic.so'))
     graphics = 'system Skia' if any(name.startswith('libskia.') for name in bundled) else 'Firefox 160 Skia 149 raster'
-    metadata = dict(platform='linux_x86_64', engine='SpiderMonkey 160', transport='standalone-necko+nss',
+    arch = platform.machine().lower()
+    if arch == 'amd64':
+        arch = 'x86_64'
+    elif arch == 'arm64':
+        arch = 'aarch64'
+    metadata = dict(platform=f'linux_{arch}', engine='SpiderMonkey 160', transport='standalone-necko+nss',
                     http=['http/1.1', 'h2'] + (['h3', 'WebTransport'] if has_quic else []), webcrypto='OpenSSL',
                     graphics=graphics, build_glibc=glibc, libraries=sorted(bundled))
     for package in ('libstb-dev', 'libharfbuzz-dev', 'libfreetype-dev', 'libfontconfig-dev'):

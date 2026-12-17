@@ -8,6 +8,7 @@ import argparse
 from collections import defaultdict
 import json
 from pathlib import Path
+import platform
 from provenance import write_if_changed
 from types import SimpleNamespace
 
@@ -24,8 +25,11 @@ class Sources(list):
 def prepare(firefox, output):
     directory = firefox / 'gfx/skia'
     sources, unified = Sources(), Sources()
+    cpu = platform.machine().lower()
+    is_intel = cpu in ('x86_64', 'amd64')
+    target_cpu = 'x86_64' if is_intel else ('aarch64' if cpu in ('aarch64', 'arm64') else cpu)
     config = defaultdict(bool, MOZ_OPTIMIZE=True, CC_TYPE='clang',
-                         MOZ_WIDGET_TOOLKIT='gtk', INTEL_ARCHITECTURE=True, TARGET_CPU='x86_64',
+                         MOZ_WIDGET_TOOLKIT='gtk', INTEL_ARCHITECTURE=is_intel, TARGET_CPU=target_cpu,
                          CAIRO_FT_CFLAGS=[], MOZ_PANGO_CFLAGS=[])
     scope = dict(CONFIG=config, SOURCES=sources, UNIFIED_SOURCES=unified,
                  DEFINES={}, LOCAL_INCLUDES=[], CXXFLAGS=[], LICENSES=Sources(), LICENSED_UNDER=[],
