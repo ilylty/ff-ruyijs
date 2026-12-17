@@ -7,15 +7,6 @@ name: Wheels
 #   - `push` to main only builds the 3 core targets (Windows x64, macOS arm64, Linux x86_64).
 #   - Server/ARM/musl/RISC-V targets run only via manual `workflow_dispatch` selection.
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - "**.md"
-      - "assets/**"
-      - "docs/**"
-      - "site/**"
-      - "examples/**"
-      - "runtime.json"
   workflow_dispatch:
     inputs:
       target:

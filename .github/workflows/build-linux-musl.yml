@@ -37,7 +37,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install Alpine toolchain and libraries
-        run: bash ci/linux/build-musl.sh deps
+        run: apk add --no-cache bash && bash ci/linux/build-musl.sh deps
 
       - name: Fetch Firefox (the submodule commit only)
         id: firefox
