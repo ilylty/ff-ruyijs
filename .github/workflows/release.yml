@@ -18,6 +18,7 @@ on:
         type: choice
         options:
           - core
+          - macos-arm64
           - linux-x64
           - linux-arm64
           - linux-musl-x64
@@ -42,7 +43,7 @@ jobs:
 
   macos:
     name: macOS arm64
-    if: github.event_name == 'push' || inputs.target == 'core' || inputs.target == 'all'
+    if: github.event_name == 'push' || inputs.target == 'core' || inputs.target == 'macos-arm64' || inputs.target == 'all'
     uses: ./.github/workflows/build-macos.yml
 
   linux:
