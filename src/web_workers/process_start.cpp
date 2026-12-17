@@ -9,6 +9,9 @@
 #include <spawn.h>
 #include <string>
 #include <sys/un.h>
+#if defined(__linux__)
+#include <sys/random.h>
+#endif
 #include <unistd.h>
 #include <vector>
 
@@ -43,7 +46,21 @@ bool SocketName(std::string* name) {
       dir = std::move(candidate);
   }
   unsigned char random[16];
+#if defined(__linux__)
+  size_t filled = 0;
+  while (filled < sizeof(random)) {
+    ssize_t got = getrandom(random + filled, sizeof(random) - filled, 0);
+    if (got > 0) {
+      filled += static_cast<size_t>(got);
+    } else if (got < 0 && errno == EINTR) {
+      continue;
+    } else {
+      return false;
+    }
+  }
+#else
   arc4random_buf(random, sizeof(random));
+#endif
   *name = dir + "/ruyijs-";
   static constexpr char hex[] = "0123456789abcdef";
   for (unsigned char byte : random) {
@@ -96,10 +113,13 @@ StartResult Process::Start(std::wstring_view executable, std::string initial, Wo
       for (std::string& entry : environment) envp.push_back(entry.data());
       envp.push_back(nullptr);
     }
-#if defined(__linux__)
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
     // glibc 2.34+: close every descriptor above stderr in the child, which is
     // what POSIX_SPAWN_CLOEXEC_DEFAULT with inherited stdio does on Darwin.
     bool armed = posix_spawn_file_actions_addclosefrom_np(&actions, STDERR_FILENO + 1) == 0;
+#elif defined(__linux__)
+    // musl lacks posix_spawn_file_actions_addclosefrom_np; fds use CLOEXEC.
+    bool armed = true;
 #else
     bool armed = posix_spawn_file_actions_addinherit_np(&actions, STDIN_FILENO) == 0 &&
                  posix_spawn_file_actions_addinherit_np(&actions, STDOUT_FILENO) == 0 &&
