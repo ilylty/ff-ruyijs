@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing or target release tag (e.g. v0.4.4)
+        description: Target GitHub Release tag to create or append assets to (e.g. v0.4.4); code comes from the dispatched branch/commit
         type: string
         required: true
       target:
@@ -18,6 +18,8 @@ on:
         type: choice
         options:
           - core
+          - macos-arm64
+          - linux-x64
           - linux-arm64
           - linux-musl-x64
           - linux-musl-arm64
@@ -41,12 +43,12 @@ jobs:
 
   macos:
     name: macOS arm64
-    if: github.event_name == 'push' || inputs.target == 'core' || inputs.target == 'all'
+    if: github.event_name == 'push' || inputs.target == 'core' || inputs.target == 'macos-arm64' || inputs.target == 'all'
     uses: ./.github/workflows/build-macos.yml
 
   linux:
     name: Linux x86_64 (glibc)
-    if: github.event_name == 'push' || inputs.target == 'core' || inputs.target == 'all'
+    if: github.event_name == 'push' || inputs.target == 'core' || inputs.target == 'linux-x64' || inputs.target == 'all'
     uses: ./.github/workflows/build-linux.yml
     with:
       runner: ubuntu-24.04
@@ -109,6 +111,7 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
           shopt -s globstar nullglob
@@ -126,8 +129,8 @@ jobs:
             exit 1
           fi
           ls -lh "${upload_files[@]}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${upload_files[@]}" --clobber
+          if gh release view "$TAG" -R "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${upload_files[@]}" -R "$GH_REPO" --clobber
           else
-            gh release create "$TAG" "${upload_files[@]}" --title "$TAG" --generate-notes
+            gh release create "$TAG" "${upload_files[@]}" -R "$GH_REPO" --title "$TAG" --generate-notes
           fi

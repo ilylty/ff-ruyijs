@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Alpine Linux (musl) build of ruyijs against the Firefox 160.0 source in firefox/.
-# Intended for alpine:3.21 containers on x86_64 or aarch64:
+# Intended for python:3.14-alpine3.21 containers on x86_64 or aarch64:
 #   ci/linux/build-musl.sh deps|donor|shell|necko|wheel|test
 set -euo pipefail
 step="${1:?usage: build-musl.sh deps|donor|shell|necko|wheel|test}"
@@ -9,25 +9,44 @@ cd "$root"
 firefox="${FIREFOX_SOURCE:-$root/firefox}"
 donor="${RUYIJS_DONOR_OBJ:-$root/obj/js-musl}"
 jobs="${JOBS:-$(nproc)}"
+export PATH="/root/.cargo/bin:/usr/local/bin:$PATH"
 export CC="${CC:-clang}" CXX="${CXX:-clang++}"
 objdump="${LLVM_OBJDUMP:-llvm-objdump}"
-python="${PYTHON:-python3}"
+python="${PYTHON:-$(command -v python3)}"
 
 case "$step" in
   deps)
     apk add --no-cache \
       bash curl git tar xz cmake ninja pkgconf patchelf make perl \
-      clang llvm lld llvm-dev clang-dev \
-      rust cargo cbindgen \
-      python3 python3-dev py3-pip py3-packaging py3-setuptools py3-wheel \
+      clang g++ llvm lld llvm-dev clang-dev \
+      rustup \
       libffi-dev zlib-dev fontconfig-dev freetype-dev harfbuzz-dev \
       openssl-dev libwebp-dev lcms2-dev linux-headers
+    if [ ! -x /root/.cargo/bin/rustc ]; then
+      rustup-init -y --default-toolchain stable --profile minimal --no-modify-path
+    fi
+    if [ ! -x /root/.cargo/bin/cbindgen ]; then
+      cargo install cbindgen --version 0.29.4 --locked
+    fi
+    arch="$(uname -m)"
+    for d in /usr/include/c++/*/"${arch}-alpine-linux-musl" /usr/lib/gcc/"${arch}-alpine-linux-musl"; do
+      if [ -e "$d" ]; then
+        ln -sfn "$(basename "$d")" "$(dirname "$d")/${arch}-unknown-linux-musl"
+      fi
+    done
+    if [ ! -f /usr/include/stb/stb_image.h ]; then
+      mkdir -p /usr/include/stb
+      curl -fsSL https://raw.githubusercontent.com/nothings/stb/master/stb_image.h -o /usr/include/stb/stb_image.h
+    fi
+    "$CXX" --target="${arch}-unknown-linux-musl" -std=gnu++20 -x c++ -E - >/dev/null <<< '#include <version>'
+    "$python" --version
     "$CXX" --version | head -1; rustc --version; cbindgen --version; cmake --version | head -1 ;;
   donor)
     mkdir -p "$donor"
     cd "$donor"
-    PYTHON3="${DONOR_PYTHON:-$(command -v python3)}" LLVM_OBJDUMP="$objdump" \
+    PYTHON3="${DONOR_PYTHON:-$python}" LLVM_OBJDUMP="$objdump" \
       "$firefox/js/src/configure" --enable-project=js \
+      --disable-bootstrap \
       --enable-optimize --disable-debug --disable-tests --disable-jemalloc \
       --enable-shared-js --with-system-zlib
     make -j"$jobs" ;;
@@ -35,10 +54,11 @@ case "$step" in
     "$python" -B tools/build_linux.py --donor-obj "$donor" --jobs "$jobs"
     ls -l dist/js dist/libruyijs_client.so ;;
   necko)
-    "$python" -B tools/build_necko_linux.py --firefox-source "$firefox" --jobs "$jobs" --http3
+    RUSTFLAGS="-C target-feature=-crt-static ${RUSTFLAGS:-}" "$python" -B tools/build_necko_linux.py --firefox-source "$firefox" --jobs "$jobs" --http3
     cat vendor/necko-derived/python/backend.json ;;
   wheel)
-    "$python" -m pip wheel --no-deps --no-build-isolation --break-system-packages -w wheelhouse .
+    "$python" -m pip install --quiet "setuptools>=77" wheel "packaging>=24"
+    "$python" -m pip wheel --no-deps --no-build-isolation -w wheelhouse .
     ls -l wheelhouse ;;
   test)
     venv="${RUNNER_TEMP:-/tmp}/wheel-test-musl"

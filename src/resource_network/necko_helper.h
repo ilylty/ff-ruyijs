@@ -4,6 +4,9 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#ifndef _WIN32
+#include <sys/types.h>
+#endif
 
 namespace ruyijs::resource_network {
 #ifdef _WIN32
@@ -77,7 +80,6 @@ class NeckoHelper {
   NeckoHandle process_, job_;
 };
 #else
-#include <sys/types.h>
 class NeckoHelper {
  public:
   NeckoHelper() = default;

@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
@@ -23,6 +24,26 @@ GLIBC = re.compile(
 
 def command(*args):
     return subprocess.check_output(list(map(str, args)), text=True).strip()
+
+
+def add_rpath(patchelf, binary, extra):
+    """Prepend ``extra`` while keeping the ELF's existing RPATH.
+
+    Wheels such as ``cryptography`` ship private shared objects under a
+    ``*.libs`` directory and rely on a relative ``$ORIGIN/...`` RPATH to find
+    them (for example the hashed ``libgcc_s-<hash>.so.1``).  Overwriting the
+    RPATH with ``--set-rpath`` breaks those relative lookups; the isolated
+    helper (``python3 -I``) then cannot load the extension at all.
+    """
+    old = subprocess.run([patchelf, '--print-rpath', str(binary)],
+                         capture_output=True, text=True).stdout.strip()
+    entries = []
+    for item in old.split(':'):
+        if item and item not in entries:
+            entries.append(item)
+    if extra not in entries:
+        entries.insert(0, extra)
+    command(patchelf, '--set-rpath', ':'.join(entries), binary)
 
 
 def ignore(directory, names):
@@ -134,10 +155,13 @@ def libraries(target):
     lib.mkdir(exist_ok=True)
     for binary in binaries:
         relative = os.path.relpath(lib, binary.parent)
-        command(patchelf, '--set-rpath', '$ORIGIN:$ORIGIN/' + relative, binary)
+        add_rpath(patchelf, binary, '$ORIGIN:$ORIGIN/' + relative)
     bundled = []
     for binary in binaries:
-        deps = command('ldd', binary)
+        proc = subprocess.run(['ldd', str(binary)], capture_output=True, text=True)
+        deps = proc.stdout.strip()
+        if proc.returncode != 0 and not deps:
+            raise subprocess.CalledProcessError(proc.returncode, proc.args, proc.stdout, proc.stderr)
         if 'not found' in deps:
             raise RuntimeError(f'Unresolved dependency of {binary}: {deps}')
         for line in deps.splitlines():
@@ -152,7 +176,7 @@ def libraries(target):
             bundled.append(name)
     for binary in lib.iterdir():
         relative = os.path.relpath(lib, binary.parent)
-        command(patchelf, '--set-rpath', '$ORIGIN:$ORIGIN/' + relative, binary)
+        add_rpath(patchelf, binary, '$ORIGIN:$ORIGIN/' + relative)
     licenses = target / 'licenses/system'
     licenses.mkdir(parents=True, exist_ok=True)
     for name in bundled:
@@ -162,7 +186,7 @@ def libraries(target):
             source = Path('/usr/share/doc') / package / 'copyright'
             if source.is_file():
                 shutil.copy2(source, licenses / (package + '-copyright'))
-        except subprocess.CalledProcessError:
+        except (subprocess.CalledProcessError, FileNotFoundError):
             pass
     return bundled
 
@@ -184,10 +208,18 @@ def bundle(project, target):
     bundled = libraries(target)
     python = target / 'vendor/necko-derived/python/bin/python3'
     compile_bytecode(python, next((python.parent.parent / 'lib').glob('python3.*')))
-    glibc = command('getconf', 'GNU_LIBC_VERSION')
+    try:
+        glibc = command('getconf', 'GNU_LIBC_VERSION')
+    except subprocess.CalledProcessError:
+        glibc = 'musl'
     has_quic = any(target.glob('vendor/necko-derived/python/lib/python*/site-packages/necko/libnecko_quic.so'))
     graphics = 'system Skia' if any(name.startswith('libskia.') for name in bundled) else 'Firefox 160 Skia 149 raster'
-    metadata = dict(platform='linux_x86_64', engine='SpiderMonkey 160', transport='standalone-necko+nss',
+    arch = platform.machine().lower()
+    if arch == 'amd64':
+        arch = 'x86_64'
+    elif arch == 'arm64':
+        arch = 'aarch64'
+    metadata = dict(platform=f'linux_{arch}', engine='SpiderMonkey 160', transport='standalone-necko+nss',
                     http=['http/1.1', 'h2'] + (['h3', 'WebTransport'] if has_quic else []), webcrypto='OpenSSL',
                     graphics=graphics, build_glibc=glibc, libraries=sorted(bundled))
     for package in ('libstb-dev', 'libharfbuzz-dev', 'libfreetype-dev', 'libfontconfig-dev'):

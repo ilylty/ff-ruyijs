@@ -1,7 +1,9 @@
 name: Build (Linux musl)
 
 # Quota-conscious on-demand musllinux_1_2 build inside Alpine 3.21 containers
-# for x86_64 and aarch64. Never runs automatically on push.
+# for x86_64 and aarch64. Runs checkout/cache/upload on the host runner and
+# executes compilation inside `docker run alpine:3.21` (GitHub Actions does not
+# support JS actions inside job-level Alpine containers on ARM64).
 on:
   workflow_call:
     inputs:
@@ -30,14 +32,9 @@ jobs:
   ruyijs-musl:
     name: ruyijs (Linux musl ${{ inputs.arch || 'x86_64' }})
     runs-on: ${{ inputs.runner || ((inputs.arch == 'aarch64') && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
-    container:
-      image: alpine:3.21
     timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install Alpine toolchain and libraries
-        run: bash ci/linux/build-musl.sh deps
 
       - name: Fetch Firefox (the submodule commit only)
         id: firefox
@@ -51,6 +48,7 @@ jobs:
             sleep 30
           done
           git -C firefox -c checkout.workers=0 checkout -q --detach FETCH_HEAD
+          rm -rf firefox/.git
 
       - name: SpiderMonkey configuration
         id: donor-config
@@ -63,20 +61,6 @@ jobs:
           path: obj/js-musl
           key: firefox-js-musl-${{ inputs.arch || 'x86_64' }}-${{ steps.firefox.outputs.sha }}-${{ steps.donor-config.outputs.hash }}
 
-      - name: Build SpiderMonkey
-        if: steps.donor.outputs.cache-hit != 'true'
-        run: bash ci/linux/build-musl.sh donor
-
-      - name: Save SpiderMonkey build
-        if: steps.donor.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: obj/js-musl
-          key: ${{ steps.donor.outputs.cache-primary-key }}
-
-      - name: Build dist/js and libruyijs_client.so
-        run: bash ci/linux/build-musl.sh shell
-
       - name: Restore NSS and Neqo builds
         id: necko
         uses: actions/cache/restore@v4
@@ -86,8 +70,32 @@ jobs:
             build/necko-quic
           key: necko-musl-${{ inputs.arch || 'x86_64' }}-${{ steps.firefox.outputs.sha }}-${{ hashFiles('runtime.json', 'tools/build_necko_linux.py', 'tools/build_neqo_linux.py', 'native/necko_posix/**') }}
 
-      - name: Build the Necko helper
-        run: bash ci/linux/build-musl.sh necko
+      - name: Build & test inside python:3.14-alpine3.21 container
+        env:
+          DONOR_HIT: ${{ steps.donor.outputs.cache-hit }}
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -w /work \
+            -e DONOR_HIT="$DONOR_HIT" \
+            python:3.14-alpine3.21 sh -eu -c '
+              apk add --no-cache bash
+              bash ci/linux/build-musl.sh deps
+              if [ "$DONOR_HIT" != "true" ]; then
+                bash ci/linux/build-musl.sh donor
+              fi
+              bash ci/linux/build-musl.sh shell
+              bash ci/linux/build-musl.sh necko
+              bash ci/linux/build-musl.sh wheel
+              bash ci/linux/build-musl.sh test
+            '
+
+      - name: Save SpiderMonkey build
+        if: steps.donor.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: obj/js-musl
+          key: ${{ steps.donor.outputs.cache-primary-key }}
 
       - name: Save NSS and Neqo builds
         if: steps.necko.outputs.cache-hit != 'true'
@@ -97,12 +105,6 @@ jobs:
             build/necko
             build/necko-quic
           key: ${{ steps.necko.outputs.cache-primary-key }}
-
-      - name: Build the musllinux wheel
-        run: bash ci/linux/build-musl.sh wheel
-
-      - name: Smoke test installed wheel
-        run: bash ci/linux/build-musl.sh test
 
       - name: Upload the wheel
         if: always()

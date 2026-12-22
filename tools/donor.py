@@ -21,14 +21,17 @@ class Donor:
         self.os_arch = str(self.substs.get("OS_ARCH", ""))
         self.target_triple = str(self.substs.get("target", ""))
         if self.os_arch == "WINNT":
-            if "x86_64" not in self.target_triple:
-                raise ValueError("donor must target x86_64 Windows")
+            if "x86_64" in self.target_triple:
+                self.rust_target = "x86_64-pc-windows-msvc"
+            elif "aarch64" in self.target_triple or "arm64" in self.target_triple:
+                self.rust_target = "aarch64-pc-windows-msvc"
+            else:
+                raise ValueError(f"unsupported Windows donor target: {self.target_triple}")
             if "-MD" not in self.flags("COMPUTED_CXXFLAGS"):
                 raise ValueError("donor must use the shared MSVC CRT (-MD)")
             self.windows = True
             self.shell_name = "js.exe"
             self.glue_name = "mozglue.dll"
-            self.rust_target = "x86_64-pc-windows-msvc"
             self.object_suffix = ".obj"
             self.static_suffix = ".lib"
         elif self.os_arch == "Darwin":
@@ -43,12 +46,18 @@ class Donor:
         elif self.os_arch == "Linux":
             # Read by tools/build_linux.py and tools/prepare_linux.py; the shell
             # is linked by CMakeLists.txt, and mozglue is static in a JS build.
-            if "x86_64" not in self.target_triple:
-                raise ValueError("Linux donor must target x86_64")
+            abi = "musl" if "musl" in self.target_triple else "gnu"
+            if "x86_64" in self.target_triple:
+                self.rust_target = f"x86_64-unknown-linux-{abi}"
+            elif "aarch64" in self.target_triple or "arm64" in self.target_triple:
+                self.rust_target = f"aarch64-unknown-linux-{abi}"
+            elif "riscv64" in self.target_triple:
+                self.rust_target = f"riscv64gc-unknown-linux-{abi}"
+            else:
+                raise ValueError(f"unsupported Linux donor target: {self.target_triple}")
             self.windows = False
             self.shell_name = "js"
             self.glue_name = None
-            self.rust_target = "x86_64-unknown-linux-gnu"
             self.object_suffix = ".o"
             self.static_suffix = ".a"
         else:

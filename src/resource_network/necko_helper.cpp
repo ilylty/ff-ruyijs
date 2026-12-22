@@ -169,9 +169,9 @@ bool NeckoHelper::Start(const std::wstring& python, NeckoPipe& input, NeckoPipe&
   // Every other descriptor closes in the child as it starts: another session's
   // thread may be opening pipes or sockets at this moment, and marking them
   // close-on-exec beforehand would race it.
-#if defined(__linux__)
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 34))
   armed = armed && posix_spawn_file_actions_addclosefrom_np(&actions, STDERR_FILENO + 1) == 0;
-#else
+#elif !defined(__linux__)
   armed = armed && posix_spawn_file_actions_addinherit_np(&actions, STDERR_FILENO) == 0;
 #endif
   posix_spawnattr_t attr;
